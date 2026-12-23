@@ -3,6 +3,9 @@ package config
 import (
 	"errors"
 	"fmt"
+	"os"
+	"slices"
+	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -95,9 +98,35 @@ type HeaderChanges struct {
 	Add    map[string]string `yaml:"add"`
 }
 
+// UpstreamTLS says how to recognize upstreams that speak HTTPS. Without it they
+// need a publicly trusted certificate for the host in their URL.
+type UpstreamTLS struct {
+	// CAFile is the PEM certificate of a private authority, which is then the
+	// only one that is trusted.
+	CAFile string `yaml:"ca_file"`
+	// ServerName is the name to expect in the certificate instead of the host
+	// in the URL.
+	ServerName string `yaml:"server_name"`
+}
+
+func (t UpstreamTLS) load() (upstream.TLS, error) {
+	out := upstream.TLS{ServerName: t.ServerName}
+	if t.CAFile != "" {
+		var err error
+		if out.CA, err = os.ReadFile(t.CAFile); err != nil {
+			return out, fmt.Errorf("upstream_tls.ca_file: %w", err)
+		}
+	}
+	return out, nil
+}
+
 // PoolConfig returns the settings for the app's upstreams.
-func (a App) PoolConfig() upstream.Config {
-	cfg := upstream.Config{Policy: upstream.Policy(a.LoadBalancing.Policy)}
+func (a App) PoolConfig() (upstream.Config, error) {
+	tls, err := a.UpstreamTLS.load()
+	if err != nil {
+		return upstream.Config{}, err
+	}
+	cfg := upstream.Config{Policy: upstream.Policy(a.LoadBalancing.Policy), TLS: tls}
 	for _, u := range a.Upstreams {
 		cfg.Upstreams = append(cfg.Upstreams, upstream.Upstream(u))
 	}
@@ -105,7 +134,7 @@ func (a App) PoolConfig() upstream.Config {
 		check := upstream.HealthCheck(*h)
 		cfg.HealthCheck = &check
 	}
-	return cfg
+	return cfg, nil
 }
 
 // RedirectRules returns the app's redirects.
@@ -132,6 +161,9 @@ func (a App) validateHandling() []error {
 	case (len(a.Upstreams) > 0) == (a.Static != nil):
 		errs = append(errs, errors.New("exactly one of either upstreams or static is needed"))
 	case a.Static != nil:
+		if a.UpstreamTLS != (UpstreamTLS{}) {
+			errs = append(errs, errors.New("upstream_tls needs upstreams"))
+		}
 		if a.LoadBalancing != (LoadBalancing{}) {
 			errs = append(errs, errors.New("load_balancing needs upstreams"))
 		}
@@ -143,8 +175,15 @@ func (a App) validateHandling() []error {
 			static.Close()
 		}
 	default:
-		if err := a.PoolConfig().Validate(); err != nil {
+		pool, err := a.PoolConfig()
+		if err == nil {
+			err = pool.Validate()
+		}
+		if err != nil {
 			errs = append(errs, err)
+		}
+		if a.UpstreamTLS != (UpstreamTLS{}) && !slices.ContainsFunc(a.Upstreams, func(u Upstream) bool { return strings.HasPrefix(strings.ToLower(u.URL), "https://") }) {
+			errs = append(errs, errors.New("upstream_tls needs an upstream that starts with https://"))
 		}
 	}
 	errs = append(errs, a.Scan.validate()...)

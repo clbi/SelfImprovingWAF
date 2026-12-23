@@ -29,7 +29,7 @@ func (t TrustedProxies) Resolve(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		ctx := r.Context()
+		ctx := withPeer(r.Context(), peer.Addr())
 		if proto := forwardedProto(r.Header); proto != "" {
 			ctx = context.WithValue(ctx, forwardedProtoKey{}, proto)
 		}

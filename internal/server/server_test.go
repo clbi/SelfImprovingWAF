@@ -12,6 +12,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"log"
 	"log/slog"
 	"math/big"
 	"net"
@@ -287,6 +288,67 @@ func TestAppIsScannedWithItsPublicHost(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Error("the app was never scanned")
+	}
+}
+
+func TestUpstreamWithAPrivateAuthority(t *testing.T) {
+	scanned := make(chan bool, 1)
+	backend := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.UserAgent(), "SelfImprovingWAF-Scanner") {
+			select {
+			case scanned <- true:
+			default:
+			}
+		}
+		io.WriteString(w, "secure")
+	}))
+	backend.Config.ErrorLog = log.New(io.Discard, "", 0) // refused handshakes
+	backend.StartTLS()
+	defer backend.Close()
+	ca := filepath.Join(t.TempDir(), "ca.crt")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: backend.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	addr := freeAddr(t)
+	settings := func(tls string) *config.Config {
+		return parse(t, addr, "upstreams: ['"+backend.URL+"'], scan: {request_interval: 1ms}, protection: {mode: off}, upstream_tls: {"+tls+"}")
+	}
+	s := start(t, settings("ca_file: '"+ca+"', server_name: example.com"))
+	if body, err := get(http.DefaultClient, addr); err != nil || body != "secure" {
+		t.Errorf("got %q, %v", body, err)
+	}
+	select {
+	case <-scanned:
+	case <-time.After(10 * time.Second):
+		t.Error("the app was never scanned")
+	}
+	for name, tls := range map[string]string{
+		"another name":             "ca_file: '" + ca + "', server_name: other.test",
+		"no private authority":     "server_name: example.com",
+		"the name in the upstream": "",
+	} {
+		if err := s.apply(settings(tls)); err != nil {
+			t.Fatal(err)
+		}
+		if body, err := get(http.DefaultClient, addr); err == nil {
+			t.Errorf("%s: the upstream was trusted and said %q", name, body)
+		}
+	}
+}
+
+func TestConnectFrom(t *testing.T) {
+	addr := freeAddr(t)
+	settings := "upstreams: ['" + app(t, says("ok")) + "'], scan: {enabled: false}, protection: {mode: off}, connect_from: "
+	s := start(t, parse(t, addr, settings+"[127.0.0.0/8]"))
+	if body, err := get(http.DefaultClient, addr); err != nil || body != "ok" {
+		t.Errorf("got %q, %v from an allowed network", body, err)
+	}
+	if err := s.apply(parse(t, addr, settings+"[10.0.0.0/8]")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := get(http.DefaultClient, addr); err == nil || err.Error() != "status 403" {
+		t.Errorf("got %v from another network", err)
 	}
 }
 

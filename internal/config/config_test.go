@@ -56,6 +56,9 @@ func TestParseRejects(t *testing.T) {
 		"inner wildcard":    {"apps:\n" + app("a", "a.*.test", "http://a"), "not a valid domain"},
 		"upstream no host":  {"apps:\n" + app("a", "a.test", "shop:3000"), "http or https URL"},
 		"null upstream":     {"apps:\n  - {name: a, domains: [a.test], upstreams: [null]}", "either upstreams or static"},
+		"plain upstream":    {"apps:\n  - {name: a, domains: [a.test], upstreams: ['http://a'], upstream_tls: {server_name: b}}", "starts with https://"},
+		"missing authority": {"apps:\n  - {name: a, domains: [a.test], upstreams: ['https://a'], upstream_tls: {ca_file: /missing}}", "upstream_tls.ca_file"},
+		"bad connect_from":  {"apps:\n  - {name: a, domains: [a.test], upstreams: ['http://a'], connect_from: [lan]}", "not an IP address"},
 		"no handling":       {"apps:\n  - {name: a, domains: [a.test]}", "either upstreams or static"},
 		"both kinds":        {"apps:\n  - {name: a, domains: [a.test], upstreams: ['http://a'], static: {root: /}}", "either upstreams or static"},
 		"upstream field":    {"apps:\n  - {name: a, domains: [a.test], upstreams: [{url: 'http://a', wieght: 2}]}", "wieght"},
@@ -125,7 +128,10 @@ apps:
 		t.Fatal(err)
 	}
 	app := cfg.Apps[0]
-	pool := app.PoolConfig()
+	pool, err := app.PoolConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(pool.Upstreams) != 2 || pool.Upstreams[0].URL != "http://one:3000" || pool.Upstreams[1].Weight != 3 {
 		t.Errorf("upstreams = %+v", pool.Upstreams)
 	}
@@ -154,7 +160,10 @@ func TestScanIsOnlyForAppsThatCanBeScanned(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		target, ok := cfg.Apps[0].ScanTarget()
+		target, ok, err := cfg.Apps[0].ScanTarget()
+		if err != nil {
+			t.Fatal(err)
+		}
 		if ok != want {
 			t.Errorf("%s: scanned = %v, want %v", settings, ok, want)
 		}

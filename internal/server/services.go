@@ -67,7 +67,11 @@ func (s *services) apply(cfg *config.Config) {
 	s.applySyslog(cfg)
 	var targets []scanner.Target
 	for _, app := range cfg.Apps {
-		target, ok := app.ScanTarget()
+		target, ok, err := app.ScanTarget()
+		if err != nil {
+			s.log.Error("the app is not scanned", "app", app.Name, "error", err)
+			continue
+		}
 		if !ok {
 			continue
 		}

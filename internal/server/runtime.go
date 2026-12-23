@@ -180,7 +180,11 @@ func (rt *runtime) buildApp(app config.App, log *slog.Logger, svc *services, tru
 		rt.onDrained = append(rt.onDrained, static.Close)
 		handler = static
 	} else {
-		pool, err := upstream.New(app.PoolConfig())
+		settings, err := app.PoolConfig()
+		if err != nil {
+			return nil, err
+		}
+		pool, err := upstream.New(settings)
 		if err != nil {
 			return nil, err
 		}
@@ -212,6 +216,9 @@ func (rt *runtime) buildApp(app config.App, log *slog.Logger, svc *services, tru
 		handler = compress.Wrap(handler)
 	}
 	handler = svc.blocks.Middleware(trusted, log, proxy.Clean(headers.Wrap(redirects.Wrap(handler))))
+	if networks := app.ConnectNetworks(); len(networks) > 0 {
+		handler = proxy.OnlyFrom(networks, handler)
+	}
 	return proxy.AccessLog(log, appmap.MaskPath, handler), nil
 }
 

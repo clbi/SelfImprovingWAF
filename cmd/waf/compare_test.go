@@ -24,7 +24,8 @@ func TestCompare(t *testing.T) {
 	})
 	same := proxy(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Frame-Options", "DENY")
-		http.Redirect(w, r, "https://"+r.Host+"/login", http.StatusFound)
+		w.Header().Set("Location", "https://"+r.Host+"/login") // without a body
+		w.WriteHeader(http.StatusFound)
 	})
 	other := proxy(func(w http.ResponseWriter, r *http.Request) {
 		if r.TLS == nil {

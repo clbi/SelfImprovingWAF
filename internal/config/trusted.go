@@ -30,12 +30,18 @@ func (n *Network) UnmarshalYAML(node *yaml.Node) error {
 }
 
 // TrustedNetworks returns the networks of the proxies in front of the WAF.
-func (c *Config) TrustedNetworks() []netip.Prefix {
-	networks := make([]netip.Prefix, len(c.TrustedProxies))
-	for i, n := range c.TrustedProxies {
-		networks[i] = netip.Prefix(n)
+func (c *Config) TrustedNetworks() []netip.Prefix { return prefixes(c.TrustedProxies) }
+
+// ConnectNetworks returns where connections to the app may come from. It is
+// empty when they may come from anywhere.
+func (a App) ConnectNetworks() []netip.Prefix { return prefixes(a.ConnectFrom) }
+
+func prefixes(networks []Network) []netip.Prefix {
+	out := make([]netip.Prefix, len(networks))
+	for i, n := range networks {
+		out[i] = netip.Prefix(n)
 	}
-	return networks
+	return out
 }
 
 func (c *Config) validateTrustedProxies() []error {

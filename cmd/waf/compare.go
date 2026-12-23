@@ -21,8 +21,8 @@ import (
 )
 
 // ownHeaders differ between two proxies, or two answers, without it meaning
-// anything for visitors.
-var ownHeaders = []string{"Age", "Alt-Svc", "Connection", "Content-Encoding", "Content-Length", "Date", "Etag",
+// anything for visitors. The content type is compared on its own.
+var ownHeaders = []string{"Age", "Alt-Svc", "Connection", "Content-Encoding", "Content-Length", "Content-Type", "Date", "Etag",
 	"Keep-Alive", "Server", "Transfer-Encoding", "Vary", "Via"}
 
 // compare asks two proxies for the same pages, and reports where the answers
@@ -197,7 +197,9 @@ func (a answer) differences(b answer) []string {
 	}
 	differs("status", fmt.Sprint(a.status), fmt.Sprint(b.status))
 	differs("redirect", a.location, b.location)
-	differs("content type", a.kind, b.kind)
+	if a.location == "" || b.location == "" {
+		differs("content type", a.kind, b.kind) // nobody reads the body of a redirect
+	}
 	missing := func(from, in []string) string {
 		return strings.Join(slices.DeleteFunc(slices.Clone(from), func(h string) bool { return slices.Contains(in, h) }), ", ")
 	}

@@ -26,6 +26,8 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+
+	"github.com/clbi/SelfImprovingWAF/internal/upstream"
 )
 
 // OriginScan marks data that comes from the scanner and not from visitors.
@@ -93,8 +95,10 @@ type Target struct {
 	// Host is the public host name, sent in the Host header. Links to it count
 	// as links within the application. Default is the host in URL.
 	Host string
-	// Transport overrides how requests are sent, for example to trust a
-	// private certificate authority. By default environment proxies are
+	// TLS says how to recognize an application that speaks HTTPS. It is not
+	// used together with Transport.
+	TLS upstream.TLS
+	// Transport overrides how requests are sent. By default environment proxies are
 	// ignored, so that requests only reach the application.
 	Transport http.RoundTripper
 	Config    Config
