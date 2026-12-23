@@ -21,6 +21,22 @@ docker kill --signal HUP waf
 
 If the new configuration is invalid, the WAF logs the error and keeps the previous one.
 
+### Behind another proxy
+
+If a load balancer, CDN or other proxy sends traffic to the WAF, list its addresses:
+
+```yaml
+trusted_proxies: [172.18.0.0/16]
+```
+
+The visitor's address is then taken from `X-Forwarded-For`. Without the setting, every visitor looks like the proxy: nothing is learned with the default settings, and access rules see the proxy's address, which is often on an internal network that they let through.
+
+- List only proxies you control, and as narrowly as you can. Anyone who can connect from a listed network can fake an address.
+- The proxy must add the address it was called from to `X-Forwarded-For`, or replace the header. If it passes the header on unchanged, visitors can fake their address.
+- If the proxy handles HTTPS, set `https: false` on the app, so that the WAF does not try to get certificates of its own.
+
+### Look inside
+
 See what the WAF is doing through its [admin API](docs/admin-api.md), which is only reachable from inside the container by default:
 
 ```sh
