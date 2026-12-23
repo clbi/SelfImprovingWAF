@@ -33,6 +33,7 @@ The visitor's address is then taken from `X-Forwarded-For`. Without the setting,
 
 - List only proxies you control, and as narrowly as you can. Anyone who can connect from a listed network can fake an address.
 - The proxy must add the address it was called from to `X-Forwarded-For`, or replace the header. If it passes the header on unchanged, visitors can fake their address.
+- The app gets the same address in `X-Forwarded-For`. Other headers that hold the visitor's address, such as `X-Real-IP` and `CF-Connecting-IP`, are overwritten with it when they are sent.
 - If the proxy handles HTTPS, set `https: false` on the app, so that the WAF does not try to get certificates of its own.
 
 ### Look inside
