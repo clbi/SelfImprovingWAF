@@ -68,7 +68,7 @@ A system that monitors or controls the WAF, such as a security operations center
 | Access | Allows |
 | --- | --- |
 | `read` (default) | Everything that changes nothing, except reading the configuration. This includes examples, which hold real values from traffic |
-| `operate` | Also approve, reject and retire rules, start scans and send deploy signals |
+| `operate` | Also block addresses, approve, reject and retire rules, start scans and send deploy signals |
 | `full` | Also read and replace the configuration, and delete examples. `admin.token` has this access |
 
 The log names the client in every change it makes. `waf api` uses `admin.token`, or else the client with the most access.
@@ -106,6 +106,21 @@ The log names the client in every change it makes. `waf api` uses `admin.token`,
 - The latest 10,000 events are kept in memory. `missed` is true if events after your cursor are gone, because there were too many or because the WAF restarted. The WAF's log has all blocked requests.
 - Visitors choose the method, path and field names. Treat them as untrusted text, which can also hold private data.
 
+### Block an address
+
+```sh
+curl --cacert admin-cert.pem -H "Authorization: Bearer $(cat soc-token)" -H 'Content-Type: application/json' \
+  -d '{"address": "203.0.113.7", "expires_at": "2026-02-01T12:00:00Z", "reason": "scanning"}' \
+  https://waf.internal:9180/v1/blocks
+```
+
+- `address` is an IP address or a network such as `203.0.113.0/24`. The widest networks allowed are `/8` for IPv4 and `/16` for IPv6. One IPv6 visitor often has a whole `/64`.
+- Without `expires_at`, the block lasts until it is removed.
+- The block applies to all apps at once, and survives reloads and restarts. Connections that are already open, such as WebSockets, are not cut.
+- Blocking the same address again replaces the reason and the end, and answers `200` instead of `201`.
+- Behind another proxy, set `trusted_proxies` in the configuration first. The WAF then blocks the visitor, not the proxy. A trusted proxy cannot be blocked.
+- `refused` counts the requests that each block has stopped since the WAF started. They are not events, so that a flood from a blocked address does not push out other events.
+
 ## Common behaviour
 
 - Answers are JSON unless stated otherwise. Times are in RFC 3339 format.
@@ -132,6 +147,9 @@ The log names the client in every change it makes. `waf api` uses `admin.token`,
 | `POST /v1/apps/{app}/scan` | | `202` when the scan has started |
 | `POST /v1/apps/{app}/deployed` | Optional `{"endpoints": ["GET /orders/{id}"]}` | `202` when the signal is received |
 | `GET /v1/events` | `app` | [Blocked and suspicious requests](#follow-events), oldest first |
+| `GET /v1/blocks` | | List of [blocked addresses](#block-an-address), newest first |
+| `POST /v1/blocks` | `{"address": "203.0.113.7"}`, optionally `expires_at` and `reason` | The block |
+| `DELETE /v1/blocks/{id}` | | The block that was removed |
 | `GET /v1/notifications` | | List of things to look at in all apps, newest first |
 | `GET /v1/config` | | The configuration file as YAML, with an `ETag` |
 | `PUT /v1/config` | The complete new configuration, with `If-Match` | `200` when the new configuration is in use |
@@ -172,6 +190,8 @@ The new configuration is checked, written to the file and then taken into use wi
 | 405 | `method_not_allowed` | See the `Allow` header |
 | 409 | `rule_changed` | The rule is no longer at the given version |
 | 409 | `invalid_state` | The rule's state does not allow the action |
+| 409 | `trusted_proxy` | The address is, or includes, one of the `trusted_proxies` |
+| 409 | `too_many_blocks` | 10,000 addresses are already blocked |
 | 409 | `scan_running` | The app is already being scanned |
 | 409 | `config_read_only` | The configuration file or its folder cannot be written, for example because it is mounted read-only |
 | 409 | `invalid_config` | On `GET`: the file on disk has been edited and is not valid. The answer still has its `ETag`, so it can be replaced |
