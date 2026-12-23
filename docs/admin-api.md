@@ -113,7 +113,7 @@ curl --cacert admin-cert.pem -H "Authorization: Bearer $(cat soc-token)" -H 'Con
 
 | Method and path | Query or body | Answer |
 | --- | --- | --- |
-| `GET /v1/status` | | Version, uptime, and the apps with their approval mode |
+| `GET /v1/status` | | Version, uptime, the apps with their approval mode, and the [client](#status) that asks |
 | `GET /v1/apps/{app}/map` | | The [map](#map) as JSON, or as Markdown with `Accept: text/markdown` |
 | `GET /v1/apps/{app}/map/changes` | `since`, a time | List of [changes to the map](#map-change), oldest first |
 | `GET /v1/apps/{app}/examples` | `endpoint` | List of examples, newest first. Masked fields have `"masked": true` and no value. Names that few visitors have used are shown as `{unconfirmed}` |
@@ -178,6 +178,20 @@ The new configuration is checked, written to the file and then taken into use wi
 Fields marked *optional* are left out when they do not apply. New fields and new values can be added, so a program should accept what it does not know.
 
 Paths and field names come from visitors, and explanations contain them. A web page must escape them.
+
+### Status
+
+```json
+{
+  "version": "...",
+  "started_at": "2026-01-31T12:00:00Z",
+  "uptime_seconds": 3600,
+  "client": {"name": "soc", "access": "operate"},
+  "apps": [{"name": "shop", "domains": ["shop.example.com"], "approval_mode": "approve"}]
+}
+```
+
+`approval_mode` is `approve` or `auto`. `client` is the owner of the token that was sent, and `access` is `read`, `operate` or `full`. The name is `owner` for `admin.token`, and `local` when no token is needed. Use it to show from the start what a user interface may do.
 
 ### Map
 

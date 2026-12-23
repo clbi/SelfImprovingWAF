@@ -143,12 +143,18 @@ func (s *API) getStatus(w http.ResponseWriter, r *http.Request) error {
 	if apps == nil {
 		apps = []App{}
 	}
+	type client struct {
+		Name   string `json:"name"`
+		Access Access `json:"access"`
+	}
+	c := callerOf(r)
 	writeJSON(w, http.StatusOK, struct {
 		Version       string    `json:"version"`
 		StartedAt     time.Time `json:"started_at"`
 		UptimeSeconds int64     `json:"uptime_seconds"`
+		Client        client    `json:"client"` // who is asking
 		Apps          []App     `json:"apps"`
-	}{s.deps.Version, s.deps.Started.UTC(), int64(time.Since(s.deps.Started).Seconds()), apps})
+	}{s.deps.Version, s.deps.Started.UTC(), int64(time.Since(s.deps.Started).Seconds()), client{c.name, c.access}, apps})
 	return nil
 }
 
