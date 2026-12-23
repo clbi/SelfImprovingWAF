@@ -1,6 +1,7 @@
 package crs
 
 import (
+	"cmp"
 	"fmt"
 	"regexp"
 	"strings"
@@ -65,6 +66,9 @@ func (c Config) directives() string {
 }
 
 func (e Exclusion) directive(id int) string {
+	if len(e.Bodies) > 0 {
+		return e.bodyDirective(id)
+	}
 	var ctl []string
 	removeTargets := func(from string) {
 		for _, p := range e.Params {
@@ -83,11 +87,32 @@ func (e Exclusion) directive(id int) string {
 		removeTargets("ruleRemoveTargetByTag=OWASP_CRS") // every detection rule has this tag
 	}
 	actions := fmt.Sprintf("id:%d,phase:1,pass,nolog,t:none,%s", id, strings.Join(ctl, ","))
-	path := strings.TrimSuffix(e.Path, "/")
+	path := e.pathPattern()
 	if path == "" {
 		return fmt.Sprintf(`SecAction "%s"`, strings.Replace(actions, "t:none,", "", 1))
 	}
 	// Normalised, so that /excluded/../login is not treated as being under /excluded.
 	actions = strings.Replace(actions, "t:none", "t:none,t:urlDecodeUni,t:normalizePathWin", 1)
-	return fmt.Sprintf(`SecRule REQUEST_FILENAME "@rx ^%s(?:/|$)" "%s"`, regexp.QuoteMeta(path), actions)
+	return fmt.Sprintf(`SecRule REQUEST_FILENAME "@rx %s" "%s"`, path, actions)
+}
+
+// pathPattern matches Path and everything below it. It is empty for the whole app.
+func (e Exclusion) pathPattern() string {
+	path := strings.TrimSuffix(e.Path, "/")
+	if path == "" {
+		return ""
+	}
+	return "^" + regexp.QuoteMeta(path) + "(?:/|$)"
+}
+
+// bodyDirective leaves the body out when the request has one content type and it is one of Bodies.
+func (e Exclusion) bodyDirective(id int) string {
+	types := make([]string, len(e.Bodies))
+	for i, t := range e.Bodies {
+		types[i] = regexp.QuoteMeta(t)
+	}
+	return fmt.Sprintf(`SecRule REQUEST_FILENAME "@rx %s" "id:%d,phase:1,pass,nolog,t:none,t:urlDecodeUni,t:normalizePathWin,chain"
+SecRule &REQUEST_HEADERS:Content-Type "@eq 1" "t:none,chain"
+SecRule REQUEST_HEADERS:Content-Type "@rx ^(?:%s)\s*(?:;|$)" "t:none,t:lowercase,ctl:requestBodyAccess=Off"`,
+		cmp.Or(e.pathPattern(), "^"), id, strings.Join(types, "|"))
 }

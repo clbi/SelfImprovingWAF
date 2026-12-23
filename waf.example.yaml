@@ -73,6 +73,9 @@ apps:
         # Without rules, nothing is looked for in these fields. For free text such
         # as passwords. A field in JSON is called json.password.
         - {path: /login, params: [password]}
+        # Bodies of these types are not looked in, for uploads that are not fields.
+        # They must also be in extra_content_types.
+        # - {path: /upload, bodies: [application/octet-stream]}
     # The map is learned from what enough independent visitors do. Lower the
     # numbers for an app with few visitors.
     learning:

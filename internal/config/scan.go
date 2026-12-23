@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -71,11 +72,17 @@ func (a App) ScanTarget() (target scanner.Target, wanted bool, err error) {
 			break
 		}
 	}
+	header := http.Header{}
+	for name, value := range a.Headers.Request.Set {
+		header.Set(name, value)
+	}
 	return scanner.Target{
 		App:  a.Name,
 		URL:  a.Upstreams[0].URL,
 		Host: host,
 		TLS:  tls,
+		// The app may answer only requests that carry them.
+		Header: header,
 		Config: scanner.Config{
 			ScanInterval:    a.Scan.Interval,
 			CheckInterval:   a.Scan.CheckInterval,

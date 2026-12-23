@@ -94,6 +94,11 @@ type Exclusion struct {
 	Rules []int
 	// Params limits the exclusion to these request parameters. Empty covers the whole request.
 	Params []string
+	// Bodies are content types whose bodies are not inspected at all, for uploads that are not
+	// fields, such as files and Git's packs. They are not held back or limited in size either. It
+	// is used alone or with Path. An app that ignores the content type can then be sent anything,
+	// so prefer a path. The types must also be allowed.
+	Bodies []string
 }
 
 // Event describes a request that matched at least one rule or was blocked. It names the fields
@@ -207,8 +212,16 @@ func (c Config) Validate() error {
 		if e.Path != "" && (!pathRE.MatchString(e.Path) || strings.Contains(e.Path, "//") || strings.Contains(e.Path, "/.")) {
 			bad("exclusion %d: path %q: must be a plain path that starts with /", i+1, e.Path)
 		}
-		if len(e.Rules) == 0 && len(e.Params) == 0 {
-			bad("exclusion %d: needs at least one rule or parameter", i+1)
+		if len(e.Rules) == 0 && len(e.Params) == 0 && len(e.Bodies) == 0 {
+			bad("exclusion %d: needs at least one rule, parameter or body type", i+1)
+		}
+		if len(e.Bodies) > 0 && len(e.Rules)+len(e.Params) > 0 {
+			bad("exclusion %d: bodies cannot be combined with rules or params", i+1)
+		}
+		for _, t := range e.Bodies {
+			if !contentTypeRE.MatchString(t) || hasFields(t) {
+				bad("exclusion %d: body type %q: must look like application/pdf, in lower case, and not be a form, JSON or XML", i+1, t)
+			}
 		}
 		for _, id := range e.Rules {
 			if !excludable(id) {
@@ -222,6 +235,12 @@ func (c Config) Validate() error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// hasFields reports whether bodies of the type are parsed into fields.
+func hasFields(contentType string) bool {
+	return contentType == "application/x-www-form-urlencoded" || strings.HasPrefix(contentType, "multipart/") ||
+		strings.Contains(contentType, "json") || strings.Contains(contentType, "xml")
 }
 
 // excludable reports whether a rule looks for attacks. The others set up the rule set or add up

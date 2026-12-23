@@ -95,6 +95,8 @@ type Target struct {
 	// Host is the public host name, sent in the Host header. Links to it count
 	// as links within the application. Default is the host in URL.
 	Host string
+	// Header is sent with every request.
+	Header http.Header
 	// TLS says how to recognize an application that speaks HTTPS. It is not
 	// used together with Transport.
 	TLS upstream.TLS

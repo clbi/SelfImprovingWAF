@@ -182,6 +182,23 @@ func scanOnce(t *testing.T, a *app, cfg Config) (*recorder, *Snapshot) {
 	return rec, snap
 }
 
+func TestFetchSendsTheTargetsHeaders(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-From-Waf") != "s" || r.UserAgent() != userAgent {
+			t.Errorf("headers = %v", r.Header)
+		}
+	}))
+	defer srv.Close()
+	c, err := newClient(Target{App: "shop", URL: srv.URL, Header: http.Header{"X-From-Waf": {"s"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.close()
+	if _, err := c.fetch(t.Context(), "/"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestScanFindsAddresses(t *testing.T) {
 	a := &app{pages: map[string]string{
 		"/": `<a href="/products?page=2&sort=x">P</a> <a href="https://shop.example/about-us">A</a>
