@@ -26,7 +26,8 @@ type Protection struct {
 type Exclusion struct {
 	// Path covers that path and everything below it. Empty covers the app.
 	Path string `yaml:"path"`
-	// Rules are the rule IDs from the log.
+	// Rules are the rule IDs from the log. Without them, every rule is switched
+	// off for Params, which are then needed.
 	Rules []int `yaml:"rules"`
 	// Params limits the exclusion to these request parameters.
 	Params []string `yaml:"params"`

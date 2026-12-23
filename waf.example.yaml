@@ -70,6 +70,9 @@ apps:
       mode: block # block, detect (only log) or off
       exclusions:
         - {path: /editor, rules: [941100], params: [content]}
+        # Without rules, nothing is looked for in these fields. For free text such
+        # as passwords. A field in JSON is called json.password.
+        - {path: /login, params: [password]}
     # The map is learned from what enough independent visitors do. Lower the
     # numbers for an app with few visitors.
     learning:

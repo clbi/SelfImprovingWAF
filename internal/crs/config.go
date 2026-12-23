@@ -89,7 +89,8 @@ type Config struct {
 type Exclusion struct {
 	// Path covers that path and everything below it. Empty covers the whole app.
 	Path string
-	// Rules are the rule IDs to switch off, as reported in Match.RuleID.
+	// Rules are the rule IDs to switch off, as reported in Match.RuleID. Empty means every rule,
+	// which needs Params: for free text that can look like anything, such as a password.
 	Rules []int
 	// Params limits the exclusion to these request parameters. Empty covers the whole request.
 	Params []string
@@ -206,8 +207,8 @@ func (c Config) Validate() error {
 		if e.Path != "" && (!pathRE.MatchString(e.Path) || strings.Contains(e.Path, "//") || strings.Contains(e.Path, "/.")) {
 			bad("exclusion %d: path %q: must be a plain path that starts with /", i+1, e.Path)
 		}
-		if len(e.Rules) == 0 {
-			bad("exclusion %d: needs at least one rule", i+1)
+		if len(e.Rules) == 0 && len(e.Params) == 0 {
+			bad("exclusion %d: needs at least one rule or parameter", i+1)
 		}
 		for _, id := range e.Rules {
 			if !excludable(id) {
