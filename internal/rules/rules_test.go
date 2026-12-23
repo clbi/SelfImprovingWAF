@@ -167,7 +167,7 @@ func (x *fixture) rule(kind Kind, field string) Rule {
 func (x *fixture) approve(kind Kind, field string) Rule {
 	x.t.Helper()
 	r := x.rule(kind, field)
-	r, err := x.Approve("shop", r.ID, r.Version)
+	r, err := x.Approve("shop", r.ID, r.Version, Decider{})
 	if err != nil {
 		x.t.Fatal(err)
 	}
@@ -365,7 +365,7 @@ func TestApproveMode(t *testing.T) {
 	if r.Trial.Hits != 1 || !strings.Contains(x.log.String(), r.ID) {
 		t.Errorf("the shadow hit was not recorded: %+v", r.Trial)
 	}
-	if _, err := x.Approve("shop", r.ID, r.Version+1); !errors.Is(err, ErrOutdated) {
+	if _, err := x.Approve("shop", r.ID, r.Version+1, Decider{}); !errors.Is(err, ErrOutdated) {
 		t.Errorf("approving another version gave %v", err)
 	}
 	r = x.approve(KindLimits, "quantity")
@@ -381,13 +381,13 @@ func TestApproveMode(t *testing.T) {
 	if x.rule(KindLimits, "quantity").Blocked != 1 {
 		t.Error("the block was not counted")
 	}
-	if _, err := x.Approve("shop", r.ID, r.Version); !errors.Is(err, ErrState) {
+	if _, err := x.Approve("shop", r.ID, r.Version, Decider{}); !errors.Is(err, ErrState) {
 		t.Errorf("approving an active rule gave %v", err)
 	}
-	if _, err := x.Approve("other", r.ID, r.Version); !errors.Is(err, ErrUnknownApp) {
+	if _, err := x.Approve("other", r.ID, r.Version, Decider{}); !errors.Is(err, ErrUnknownApp) {
 		t.Errorf("an unknown app gave %v", err)
 	}
-	if _, err := x.Approve("shop", "r_none", 1); !errors.Is(err, ErrNotFound) {
+	if _, err := x.Approve("shop", "r_none", 1, Decider{}); !errors.Is(err, ErrNotFound) {
 		t.Errorf("an unknown rule gave %v", err)
 	}
 }
@@ -471,7 +471,7 @@ func TestNoWayAroundEnforcedRules(t *testing.T) {
 	x.sync()
 	for _, r := range mustRules(t, x) {
 		if r.Kind == KindUnknownField && r.Endpoint.Method == "POST" {
-			if _, err := x.Approve("shop", r.ID, r.Version); err != nil {
+			if _, err := x.Approve("shop", r.ID, r.Version, Decider{}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -573,7 +573,7 @@ func TestRejectAndRetire(t *testing.T) {
 	x := newFixture(t, AppConfig{Mode: ModeAuto})
 	x.sync()
 	r := x.rule(KindLimits, "quantity")
-	if _, err := x.Reject("shop", r.ID, r.Version); err != nil {
+	if _, err := x.Reject("shop", r.ID, r.Version, Decider{}); err != nil {
 		t.Fatal(err)
 	}
 	x.now = x.now.Add(30 * day)
@@ -588,7 +588,7 @@ func TestRejectAndRetire(t *testing.T) {
 	x.wantState(KindLimits, "quantity", StateProposed)
 
 	r = x.approve(KindLimits, "quantity")
-	if _, err := x.Retire("shop", r.ID, r.Version); err != nil {
+	if _, err := x.Retire("shop", r.ID, r.Version, Decider{}); err != nil {
 		t.Fatal(err)
 	}
 	x.sync()
@@ -603,7 +603,7 @@ func TestRejectAndRetire(t *testing.T) {
 	if r.Pending == nil {
 		t.Fatal("no pending change for the new path")
 	}
-	if _, err := x.Reject("shop", r.ID, r.Version); err != nil {
+	if _, err := x.Reject("shop", r.ID, r.Version, Decider{}); err != nil {
 		t.Fatal(err)
 	}
 	x.sync()
@@ -844,7 +844,8 @@ func TestDecidingOnSeveral(t *testing.T) {
 	x := newFixture(t, AppConfig{})
 	x.sync()
 	a, b, c := x.rule(KindLimits, "quantity"), x.rule(KindLimits, "note"), x.rule(KindUnknownField, "")
-	out, err := x.ApproveAll("shop", []Choice{{a.ID, a.Version}, {b.ID, b.Version + 1}, {"r_none", 1}, {c.ID, c.Version}})
+	by := Decider{Client: "soc", Actor: "Bo"}
+	out, err := x.ApproveAll("shop", []Choice{{a.ID, a.Version}, {b.ID, b.Version + 1}, {"r_none", 1}, {c.ID, c.Version}}, by)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -852,9 +853,12 @@ func TestDecidingOnSeveral(t *testing.T) {
 		t.Errorf("outcomes: %v %v %v %v", out[0].Err, out[1].Err, out[2].Err, out[3].Err)
 	}
 	x.wantState(KindLimits, "quantity", StateActive)
+	if h := x.rule(KindLimits, "quantity").History; h[0].Decider != (Decider{}) || h[len(h)-1].Decider != by {
+		t.Errorf("history = %+v", h)
+	}
 	x.wantState(KindLimits, "note", StateProposed)
 	x.wantState(KindUnknownField, "", StateActive)
-	if out, err = x.RejectAll("shop", []Choice{{b.ID, b.Version}}); err != nil || out[0].Rule.State != StateRejected {
+	if out, err = x.RejectAll("shop", []Choice{{b.ID, b.Version}}, Decider{}); err != nil || out[0].Rule.State != StateRejected {
 		t.Errorf("reject: %+v, %v", out, err)
 	}
 }
@@ -964,7 +968,7 @@ func TestFailedSaveChangesNothing(t *testing.T) {
 	x.sync()
 	r := x.rule(KindLimits, "quantity")
 	x.store.dir = filepath.Join(x.dir, "missing")
-	if _, err := x.Approve("shop", r.ID, r.Version); err == nil {
+	if _, err := x.Approve("shop", r.ID, r.Version, Decider{}); err == nil {
 		t.Fatal("approved without saving")
 	}
 	x.wantState(KindLimits, "quantity", StateProposed)
@@ -998,7 +1002,7 @@ func TestReloadAndConcurrentRequests(t *testing.T) {
 		rules, _ := e.Rules("shop")
 		for _, r := range rules {
 			// The background sync may have got in between.
-			if _, err := e.Approve("shop", r.ID, r.Version); err != nil && !errors.Is(err, ErrState) && !errors.Is(err, ErrOutdated) {
+			if _, err := e.Approve("shop", r.ID, r.Version, Decider{}); err != nil && !errors.Is(err, ErrState) && !errors.Is(err, ErrOutdated) {
 				t.Error(err)
 			}
 		}

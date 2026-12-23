@@ -114,16 +114,17 @@ curl --cacert admin-cert.pem -H "Authorization: Bearer $(cat soc-token)" -H 'Con
 | Method and path | Query or body | Answer |
 | --- | --- | --- |
 | `GET /v1/status` | | Version, uptime, and the apps with their approval mode |
-| `GET /v1/apps/{app}/map` | | The map as JSON, or as Markdown with `Accept: text/markdown` |
-| `GET /v1/apps/{app}/map/changes` | `since`, a time | List of changes to the map, oldest first |
+| `GET /v1/apps/{app}/map` | | The [map](#map) as JSON, or as Markdown with `Accept: text/markdown` |
+| `GET /v1/apps/{app}/map/changes` | `since`, a time | List of [changes to the map](#map-change), oldest first |
 | `GET /v1/apps/{app}/examples` | `endpoint` | List of examples, newest first. Masked fields have `"masked": true` and no value. Names that few visitors have used are shown as `{unconfirmed}` |
 | `DELETE /v1/apps/{app}/examples` | `endpoint` | `{"deleted": 12}`. **Without `endpoint`, all of the app's examples are deleted** |
-| `GET /v1/apps/{app}/rules` | `state`: `proposed`, `active`, `paused`, `rejected` or `retired` | List of rules with explanation, evidence and history |
+| `GET /v1/apps/{app}/rules` | `state`: `proposed`, `active`, `paused`, `rejected` or `retired`. `pending`: `true` for rules with a pending change, `false` for the others | List of [rules](#rule), ordered by ID |
+| `GET /v1/apps/{app}/rules/{id}` | | One [rule](#rule) |
 | `POST /v1/apps/{app}/rules/{id}/replay` | | Replay report. Changes nothing |
-| `POST /v1/apps/{app}/rules/{id}/approve` | `{"version": 3}` | The rule after the change |
-| `POST /v1/apps/{app}/rules/{id}/reject` | `{"version": 3}` | The rule after the change |
-| `POST /v1/apps/{app}/rules/{id}/retire` | `{"version": 3}` | The rule after the change |
-| `POST /v1/apps/{app}/rules/approve` | `{"rules": [{"id": "RULE_ID", "version": 3}]}`, at most 1000 | `{"items": [...]}`, with a `rule` or an `error` for each `id` |
+| `POST /v1/apps/{app}/rules/{id}/approve` | `{"version": 3}`, optionally `actor` | The rule after the change |
+| `POST /v1/apps/{app}/rules/{id}/reject` | `{"version": 3}`, optionally `actor` | The rule after the change |
+| `POST /v1/apps/{app}/rules/{id}/retire` | `{"version": 3}`, optionally `actor` | The rule after the change |
+| `POST /v1/apps/{app}/rules/approve` | `{"rules": [{"id": "RULE_ID", "version": 3}]}`, at most 1000, optionally `actor` | `{"items": [...]}`, with a `rule` or an `error` for each `id` |
 | `POST /v1/apps/{app}/rules/reject` | The same | The same |
 | `GET /v1/apps/{app}/findings` | | List of findings, newest first |
 | `POST /v1/apps/{app}/scan` | | `202` when the scan has started |
@@ -151,9 +152,13 @@ jq '{rules: [.items[] | select(.kind == "method") | {id, version}]}' proposed.js
   curl -s -H 'Content-Type: application/json' -d @- http://localhost:9180/v1/apps/shop/rules/approve
 ```
 
+If several people decide through the same client, it can send `actor` with who it was, such as `{"version": 3, "actor": "Kim"}`. It is at most 200 bytes. The WAF saves it in the rule's history, the log and the [event](events.md), next to the name of the client. The client's name is verified by its token. `actor` is only what the client says, so do not use it as proof of who decided.
+
 ### Deploy signal
 
 Send it after a deploy, so that the WAF does not have to discover the update by itself. The app is scanned in both cases. With a list of endpoints, the learned rules for them pause at once. Without one, the result of the scan decides what pauses.
+
+If the app is not scanned, the list is needed, and a signal without it is answered with `not_scanned`.
 
 ### Changing the configuration
 
@@ -167,6 +172,117 @@ curl -X PUT -H 'Content-Type: application/yaml' -H 'If-Match: "ETAG"' \
 ```
 
 The new configuration is checked, written to the file and then taken into use without downtime. If any step fails, the previous one stays in use and in the file. Secrets are references to files or environment variables, so they are never part of the answer.
+
+## Data formats
+
+Fields marked *optional* are left out when they do not apply. New fields and new values can be added, so a program should accept what it does not know.
+
+Paths and field names come from visitors, and explanations contain them. A web page must escape them.
+
+### Map
+
+```json
+{
+  "app": "shop",
+  "updated_at": "2026-01-31T12:00:00Z",
+  "endpoints": [
+    {
+      "method": "POST",
+      "path": "/orders/{id}",
+      "requests": 1200,
+      "sources": 85,
+      "first_seen": "2026-01-02T08:00:00Z",
+      "last_seen": "2026-01-31T11:58:00Z",
+      "statuses": [200, 400],
+      "fields": [
+        {"in": "path", "name": "2", "type": "integer", "required": true, "sensitive": false, "sources": 85},
+        {"in": "json", "name": "items[].quantity", "type": "integer", "required": true, "sensitive": false, "min": 1, "max": 40, "sources": 85}
+      ]
+    }
+  ]
+}
+```
+
+| Endpoint | Meaning |
+| --- | --- |
+| `method`, `path` | `path` is a template. Its placeholders are `{id}`, `{uuid}`, `{date}`, `{email}`, `{token}`, `{text}`, `{name}` and `{file}` |
+| `requests`, `sources` | Requests that the app accepted, and how many independent visitors they came from. Both are 0 for an address that only the scanner has found |
+| `first_seen`, `last_seen` | Optional |
+| `statuses` | Optional. The status codes that the app has answered with |
+| `fields` | The inputs that enough visitors have used |
+
+| Field | Meaning |
+| --- | --- |
+| `in` | `path`, `query`, `form`, `json` or `cookie` |
+| `name` | In a path, the number of the segment, counted from 1. In JSON, the place, such as `items[].quantity`, or `$` for a body that is a single value |
+| `type` | One or more of `empty`, `null`, `bool`, `integer`, `decimal`, `uuid`, `date`, `datetime`, `email`, `url`, `token`, `word`, `text` and `file`, separated by a comma and a space. A `word` has only letters, digits, dashes and underscores |
+| `required` | Whether every accepted request has had it |
+| `sensitive` | Whether its values are masked in the examples |
+| `min`, `max` | Optional. The lowest and highest number seen |
+| `max_length` | Optional. The longest value seen |
+| `sources` | How many independent visitors have used it |
+
+### Map change
+
+```json
+{"id": "c_0f3a5b1c2d4e6f70", "time": "2026-01-31T12:00:00Z", "endpoint": "POST /orders/{id}", "kind": "field confirmed", "description": "field confirmed: note in json"}
+```
+
+| `kind` | Meaning |
+| --- | --- |
+| `endpoint confirmed` | Enough visitors have used an address for it to be on the map |
+| `field confirmed` | The same for a field, which `description` names |
+| `found by scanner` | The scanner found the address |
+| `relearning` | The app was updated, and the address is being learned again |
+
+### Rule
+
+```json
+{
+  "id": "r_5d41402abc4b2a76",
+  "version": 4,
+  "kind": "limits",
+  "state": "active",
+  "endpoint": "POST /orders/{id}",
+  "field": {"in": "body", "name": "items[].quantity"},
+  "condition": "{\"min\":0,\"max\":60}",
+  "explanation": "...",
+  "evidence": {"requests": 1200, "sources": 85, "first_seen": "2026-01-02T08:00:00Z", "last_seen": "2026-01-31T11:58:00Z"},
+  "pending": {"loosens": true, "condition": "{\"min\":0,\"max\":150}", "explanation": "..."},
+  "history": [
+    {"time": "2026-01-09T08:00:00Z", "version": 1, "state": "proposed", "by": "waf", "reason": "..."},
+    {"time": "2026-01-10T09:30:00Z", "version": 2, "state": "approved", "by": "person", "client": "soc", "actor": "Kim", "reason": "..."}
+  ]
+}
+```
+
+| Rule | Meaning |
+| --- | --- |
+| `kind` | See the next table |
+| `state` | `proposed`, `active`, `paused`, `rejected` or `retired`. Only `active` rules block |
+| `endpoint` | Optional. Without a method when the rule covers all methods. Missing when the rule covers the whole app |
+| `field` | Optional, for rules on a single field. `in` is `path`, `query`, `body` or `cookie`, where `body` means both forms and JSON |
+| `condition` | What a request must fulfil, as JSON in a string. Show `explanation` to people instead |
+| `evidence` | What the rule is based on. `finding` is optional, and is the ID of the finding behind an access rule |
+| `trial` | Optional: `since`, `requests`, `would_block` and `undetermined`. See [Deciding on a rule](#deciding-on-a-rule) |
+| `pending` | Optional. `remove` is true if the map no longer supports the rule, and then there is no `condition` |
+| `history` | Oldest first, at most 100 steps |
+
+| `kind` | Stops | Keys in `condition` |
+| --- | --- | --- |
+| `method` | Methods that the path does not use | `methods` |
+| `unknown_field` | Fields that are not on the map | `fields`, each with `in` and `name` |
+| `type` | A field with the wrong type of value | `types`: `integer`, `number`, `boolean`, or a type from the map |
+| `limits` | A number out of range, or a text that is too long | `min`, `max`, `max_length` |
+| `unknown_path` | Paths that are not on the map | `paths` |
+| `access` | Visitors from outside the given networks | `networks` |
+
+Every kind can also have `except`: paths that match the rule's own path but have rules of their own.
+
+In `history`, `state` is what happened:
+
+- By `waf`: `proposed`, `proposal changed`, `proposed again`, `withdrawn`, `activated`, `reactivated`, `paused`, `still paused`, `trial restarted`, `change proposed`, `change withdrawn`, `change activated`, `removal activated`.
+- By `person`: `approved`, `rejected`, `retired`, `change approved`, `change rejected`, `removal approved`. These have `client`, and `actor` if the client sent it. Decisions from before the WAF saved this have neither.
 
 ## Error codes
 
@@ -184,6 +300,7 @@ The new configuration is checked, written to the file and then taken into use wi
 | 409 | `trusted_proxy` | The address is, or includes, one of the `trusted_proxies` |
 | 409 | `too_many_blocks` | 10,000 addresses are already blocked |
 | 409 | `scan_running` | The app is already being scanned |
+| 409 | `not_scanned` | The WAF does not scan this app, because `scan.enabled` is false, it only has static files, or its upstream has a path |
 | 409 | `config_read_only` | The configuration file or its folder cannot be written, for example because it is mounted read-only |
 | 409 | `invalid_config` | On `GET`: the file on disk has been edited and is not valid. The answer still has its `ETag`, so it can be replaced |
 | 412 | `config_changed` | The file has changed since the `ETag` in `If-Match` |

@@ -124,9 +124,18 @@ type Entry struct {
 	Time    time.Time `json:"time"`
 	Action  string    `json:"action"`
 	By      string    `json:"by"`
+	Decider           // only if a person decided
 	Version int       `json:"version"`
 	// Explanation is the rule in words after the action.
 	Explanation string `json:"explanation"`
+}
+
+// Decider tells who made a decision.
+type Decider struct {
+	// Client is the name of the admin API client that sent the decision.
+	Client string `json:"client,omitempty"`
+	// Actor is who decided according to the client. Nobody has verified it.
+	Actor string `json:"actor,omitempty"`
 }
 
 // Values of Entry.By.

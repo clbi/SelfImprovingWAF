@@ -158,7 +158,7 @@ apps:
 		if r == nil {
 			t.Fatalf("no %s rule for %s", kind, endpoint)
 		}
-		if code := call("POST", "/v1/apps/shop/rules/"+r.ID+"/approve", fmt.Sprintf(`{"version": %d}`, r.Version), nil); code != 200 {
+		if code := call("POST", "/v1/apps/shop/rules/"+r.ID+"/approve", fmt.Sprintf(`{"version": %d, "actor": "Bo"}`, r.Version), nil); code != 200 {
 			t.Fatalf("approving the %s rule for %s gave %d", kind, endpoint, code)
 		}
 	}
@@ -206,7 +206,8 @@ apps:
 		case events.RequestBlocked:
 			reacted[e.Source+" "+e.URI] = e.RuleID != "" && e.ClientIP == "127.0.1.1" && e.VHost == "a.test"
 		case events.RuleChanged:
-			reacted[e.Action+" by "+e.By] = e.RuleID != "" && e.App == "shop"
+			byPerson := e.Client == adminapi.LocalName && e.Actor == "Bo"
+			reacted[e.Action+" by "+e.By] = e.RuleID != "" && e.App == "shop" && byPerson == (e.By == rules.ByPerson)
 		default:
 			reacted[string(e.Type)] = true
 		}
@@ -245,6 +246,11 @@ apps:
 	if !slices.ContainsFunc(m.Endpoints, func(e adminapi.Endpoint) bool { return e.Method == "GET" && e.Path == "/products/{id}" }) {
 		t.Errorf("map = %+v", m)
 	}
+	for _, r := range listRules() {
+		if onField := r.Kind == "type" || r.Kind == "limits"; onField != (r.Field != nil) {
+			t.Errorf("a %s rule has the field %v", r.Kind, r.Field)
+		}
+	}
 	for _, path := range []string{"map/changes", "examples", "findings"} {
 		var list struct{ Items []json.RawMessage }
 		if code := call("GET", "/v1/apps/shop/"+path, "", &list); code != 200 || len(list.Items) == 0 {
@@ -254,6 +260,47 @@ apps:
 	var notes struct{ Items []adminapi.Notification }
 	if call("GET", "/v1/notifications", "", &notes); len(notes.Items) == 0 {
 		t.Error("nobody was told that rules were paused")
+	}
+}
+
+func TestAnAppThatIsNotScanned(t *testing.T) {
+	backend := app(t, func(http.ResponseWriter, *http.Request) {})
+	plain, admin := freeAddr(t), freeAddr(t)
+	path := filepath.Join(t.TempDir(), "waf.yaml")
+	settings := fmt.Sprintf(`
+listen: {http: '%s'}
+admin: {listen: '%s'}
+data_dir: '%s'
+apps:
+  - name: shop
+    domains: [a.test]
+    upstreams: ['%s']
+    scan: {enabled: false}
+`, plain, admin, t.TempDir(), backend)
+	if err := os.WriteFile(path, []byte(settings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := New(path, "test", io.Discard)
+	if err := s.Reload(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Shutdown(context.Background()) })
+	for _, tt := range []struct {
+		action, body string
+		want         int
+	}{
+		{"scan", "", http.StatusConflict},
+		{"deployed", "", http.StatusConflict},
+		{"deployed", `{"endpoints": ["GET /"]}`, http.StatusAccepted},
+	} {
+		resp, err := http.Post("http://"+admin+"/v1/apps/shop/"+tt.action, "application/json", strings.NewReader(tt.body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != tt.want {
+			t.Errorf("%s %s gave %d, want %d", tt.action, tt.body, resp.StatusCode, tt.want)
+		}
 	}
 }
 
