@@ -76,11 +76,12 @@ func (w *WAF) Middleware(next http.Handler) http.Handler {
 		insp := &inspection{
 			cfg: &w.cfg,
 			event: Event{
-				Time:     time.Now(),
-				ClientIP: clientIP(r.RemoteAddr),
-				Host:     r.Host,
-				Method:   r.Method,
-				Path:     r.URL.Path,
+				Time:      time.Now(),
+				ClientIP:  clientIP(r.RemoteAddr),
+				Host:      r.Host,
+				Method:    r.Method,
+				Path:      r.URL.Path,
+				UserAgent: r.UserAgent(),
 			},
 		}
 		handler.ServeHTTP(rw, r.WithContext(context.WithValue(r.Context(), inspectionKey{}, insp)))

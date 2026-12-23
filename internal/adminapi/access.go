@@ -216,6 +216,7 @@ func (s *API) guard(next http.Handler) http.Handler {
 			refused = errorf(http.StatusForbidden, "foreign_origin", "requests from other sites are not allowed")
 		case from == nil:
 			w.Header().Set("WWW-Authenticate", "Bearer")
+			s.loginFailed(r)
 			refused = errorf(http.StatusUnauthorized, "unauthorized", "a valid bearer token is required")
 		}
 		if refused != nil {

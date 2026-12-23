@@ -185,8 +185,9 @@ func (t *tx) notify(n Notification) {
 }
 
 // update runs fn, saves the outcome and then puts it into force. If anything
-// fails, nothing has changed.
-func (s *Store) update(fn func(*tx) error) error {
+// fails, nothing has changed. Otherwise changed is called for each new or changed
+// rule, where old is nil for a new one.
+func (s *Store) update(fn func(*tx) error, changed func(old, new *entry)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	t := &tx{now: s.now(), rules: maps.Clone(s.rules), notes: slices.Clone(s.notes)}
@@ -209,8 +210,14 @@ func (s *Store) update(fn func(*tx) error) error {
 		}
 		s.lastSaved = data
 	}
+	before := s.rules
 	s.rules, s.notes = t.rules, t.notes
 	s.publish()
+	for id, e := range t.rules {
+		if old := before[id]; old != e {
+			changed(old, e)
+		}
+	}
 	return nil
 }
 

@@ -1,0 +1,44 @@
+name: Vulnerabilities
+
+# Also runs daily, since new vulnerabilities are found in code that has not
+# changed. GitHub mails the person who last changed the schedule if it fails.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vulnerabilities-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.x"
+          # The newest patch release, as in the container image.
+          check-latest: true
+      # Fails only for vulnerabilities in code that the WAF calls.
+      - name: Go modules and standard library
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -show verbose ./...
+
+  # The rules are copied, and no vulnerability database covers them. Fixes for
+  # ways around them come as new releases of the same LTS version.
+  core-rules:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Newest release of the Core Rule Set
+        run: scripts/check-core-rules.sh
