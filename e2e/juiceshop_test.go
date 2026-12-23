@@ -1,0 +1,85 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"fmt"
+	"net/http"
+	"testing"
+)
+
+// juiceShop is OWASP Juice Shop, a web shop with a JSON API that is insecure on
+// purpose. See https://owasp.org/www-project-juice-shop/.
+var juiceShop = app{
+	Image:  "bkimminich/juice-shop:v20.4.0@sha256:9bbaecc41791f00b002bc65931cc5ff355fbdb941fa72b06558c18dace43197b",
+	Update: "bkimminich/juice-shop:v20.5.0@sha256:c9fee339f833aafdcd7da115c9b99409f2766de5e2882f0267838efafbfedd09",
+	Port:   3000,
+	Ready:  "/rest/admin/application-version",
+	Visit:  shop,
+	Found:  []string{"/ftp", "/metrics", "/api-docs/"},
+}
+
+// shop signs up, looks around, buys something and writes a few texts.
+func shop(t *testing.T, v *visitor, n int) {
+	// Texts that ordinary people write, but that can look like an attack.
+	reviews := []string{
+		"Riktigt gott, men lite för sött. Köper gärna igen!",
+		"It's the best juice I've had; 10/10 & worth the price.",
+		"Select this one or the apple juice? Both are great (really).",
+		"Mums! Åt den till frukost... <3",
+	}
+	searches := []string{"apple", "banan", "fruit press", "juice, 1000 ml", "Kärnfri melon"}
+	streets := []string{"Storgatan 5 B, lgh 1102", "12 O'Connell Street", "Kungsgatan 44"}
+
+	email := fmt.Sprintf("visitor.%d.%d@example.com", n, v.serial)
+	password := fmt.Sprintf("Hemligt-%d!#", n)
+	question := object{"id": 2, "question": "Mother's maiden name?"}
+
+	for _, path := range []string{"/", "/main.js", "/styles.css", "/assets/i18n/en.json", "/rest/languages",
+		"/rest/admin/application-configuration", "/api/Challenges/?name=Score%20Board", "/api/Quantitys/",
+		"/api/SecurityQuestions/", "/rest/products/search?q="} {
+		v.get(t, path)
+	}
+	for i := range 2 {
+		v.get(t, "/rest/products/search?q="+escape(searches[(n+i)%len(searches)]))
+	}
+
+	v.send(t, http.MethodPost, "/api/Users/", http.StatusCreated, object{
+		"email": email, "password": password, "passwordRepeat": password,
+		"securityQuestion": question, "securityAnswer": "Svensson",
+	})
+	login := v.send(t, http.MethodPost, "/rest/user/login", http.StatusOK, object{"email": email, "password": password})
+	v.token = login.text("authentication", "token")
+	basket := login.number("authentication", "bid")
+	v.get(t, "/rest/user/whoami")
+
+	for i := range 2 {
+		product := 1 + (n+i)%5
+		v.get(t, fmt.Sprintf("/api/Products/%d?d=Wed%%20Dec%%2023%%202026", product))
+		v.get(t, fmt.Sprintf("/rest/products/%d/reviews", product))
+		item := v.send(t, http.MethodPost, "/api/BasketItems/", http.StatusOK,
+			object{"ProductId": product, "BasketId": fmt.Sprint(basket), "quantity": 1})
+		v.send(t, http.MethodPut, fmt.Sprintf("/api/BasketItems/%d", item.number("data", "id")), http.StatusOK,
+			object{"quantity": 1 + (n+i)%3})
+	}
+	v.get(t, fmt.Sprintf("/rest/basket/%d", basket))
+	v.send(t, http.MethodPut, fmt.Sprintf("/rest/products/%d/reviews", 1+n%5), http.StatusCreated,
+		object{"message": reviews[n%len(reviews)], "author": email})
+
+	v.send(t, http.MethodPost, "/api/Addresss/", http.StatusCreated, object{
+		"country": "Sverige", "fullName": "Åsa Öberg-O'Hara", "mobileNum": 701234567 + n, "zipCode": "111 22",
+		"streetAddress": streets[n%len(streets)], "city": "Malmö", "state": "",
+	})
+	v.get(t, "/api/Addresss")
+	v.get(t, "/api/Deliverys")
+
+	captcha := v.get(t, "/rest/captcha/")
+	v.send(t, http.MethodPost, "/api/Feedbacks/", http.StatusCreated, object{
+		"captchaId": captcha.number("captchaId"), "captcha": captcha.text("answer"),
+		"comment": reviews[(n+1)%len(reviews)] + " (***" + email[3:] + ")", "rating": 1 + n%5,
+	})
+	v.upload(t, "/file-upload", http.StatusNoContent, "kvitto nr 1.pdf", "application/pdf", samplePDF)
+	v.get(t, "/rest/order-history")
+}
+
+var samplePDF = []byte("%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n")
