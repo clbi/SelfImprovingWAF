@@ -34,3 +34,13 @@ jobs:
       - run: go test -race ./...
       - name: Static build
         run: CGO_ENABLED=0 go build -trimpath -o /dev/null ./cmd/waf
+
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build
+        run: docker build --build-arg VERSION=ci -t waf .
+      - name: Proxy a request, then reload
+        run: scripts/container-test.sh waf
