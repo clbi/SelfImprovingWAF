@@ -47,39 +47,50 @@ func New(transport http.RoundTripper, log *slog.Logger) http.Handler {
 	}
 }
 
-// Router picks a handler by the request's host.
-type Router struct {
-	exact    map[string]http.Handler
-	wildcard map[string]http.Handler
-}
+// Router picks the application by the domain in the Host header.
+type Router struct{ apps Domains[http.Handler] }
 
-// NewRouter takes lowercase domains without a trailing dot. "*.example.com"
-// matches exactly one label in place of the star, and an exact domain wins.
+// NewRouter takes the handler of each domain, as NewDomains does.
 func NewRouter(byDomain map[string]http.Handler) *Router {
-	r := &Router{exact: map[string]http.Handler{}, wildcard: map[string]http.Handler{}}
-	for domain, h := range byDomain {
-		if parent, ok := strings.CutPrefix(domain, "*."); ok {
-			r.wildcard[parent] = h
-		} else {
-			r.exact[domain] = h
-		}
-	}
-	return r
+	return &Router{NewDomains(byDomain)}
 }
 
 func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	host := Hostname(r.Host)
-	h, ok := rt.exact[host]
-	if !ok {
-		if _, parent, found := strings.Cut(host, "."); found {
-			h, ok = rt.wildcard[parent]
-		}
-	}
+	h, ok := rt.apps.Find(r.Host)
 	if !ok {
 		http.Error(w, "No application is configured for this domain.", http.StatusMisdirectedRequest)
 		return
 	}
 	h.ServeHTTP(w, r)
+}
+
+// Domains finds what belongs to a domain.
+type Domains[T any] struct{ exact, wildcard map[string]T }
+
+// NewDomains takes lowercase domains without a trailing dot. "*.example.com"
+// matches exactly one label in place of the star, and an exact domain wins.
+func NewDomains[T any](byDomain map[string]T) Domains[T] {
+	d := Domains[T]{exact: map[string]T{}, wildcard: map[string]T{}}
+	for domain, v := range byDomain {
+		if parent, ok := strings.CutPrefix(domain, "*."); ok {
+			d.wildcard[parent] = v
+		} else {
+			d.exact[domain] = v
+		}
+	}
+	return d
+}
+
+// Find takes the value of a Host header.
+func (d Domains[T]) Find(host string) (T, bool) {
+	host = Hostname(host)
+	v, ok := d.exact[host]
+	if !ok {
+		if _, parent, found := strings.Cut(host, "."); found {
+			v, ok = d.wildcard[parent]
+		}
+	}
+	return v, ok
 }
 
 // Hostname turns a Host header into the form that domains are configured in.

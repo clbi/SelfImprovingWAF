@@ -103,7 +103,7 @@ func writeCertificate(t *testing.T, certFile, keyFile string) *x509.CertPool {
 	}
 	serial, _ := rand.Int(rand.Reader, big.NewInt(1<<62))
 	template := &x509.Certificate{
-		SerialNumber: serial, DNSNames: []string{"waf.internal"}, IsCA: true, BasicConstraintsValid: true,
+		SerialNumber: serial, DNSNames: []string{"waf.internal", "localhost"}, IsCA: true, BasicConstraintsValid: true,
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)

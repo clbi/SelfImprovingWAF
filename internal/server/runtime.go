@@ -128,9 +128,10 @@ func build(cfg *config.Config, log *slog.Logger, previous *runtime, svc *service
 		})
 	}
 	trusted := proxy.TrustedProxies(cfg.TrustedNetworks())
+	observe := observer(cfg, svc.requests.list)
 	rt.trusted, rt.visitorLimit = trusted, cfg.Limits.PerVisitor
-	rt.handler = trusted.Resolve(rt.limitRequests(&svc.limits.requests, router))
-	rt.plain = trusted.Resolve(rt.limitRequests(&svc.limits.requests, plain))
+	rt.handler = trusted.Resolve(observe(rt.limitRequests(&svc.limits.requests, router)))
+	rt.plain = trusted.Resolve(observe(rt.limitRequests(&svc.limits.requests, plain)))
 	return rt, nil
 }
 

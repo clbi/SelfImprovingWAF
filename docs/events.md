@@ -59,3 +59,37 @@ syslog:
 - The certificate files are read at every new connection, so a renewed certificate needs no reload.
 - If the server does not answer, the WAF keeps trying and sends what it missed afterwards. It keeps the latest 10,000 events in memory, and logs how many were lost if there were more. A restart of the WAF empties the memory.
 - Syslog has no receipts, so the last events before a broken connection can be lost. A system that must see every event should also fetch them from the admin API, and skip those with an `id` it already has.
+
+### Access log
+
+Events do not include ordinary requests. Turn on the access log to send them too, for example to notice someone who looks for pages that do not exist, or an app that has stopped answering:
+
+```yaml
+syslog:
+  address: "soc.internal:6514"
+  access_log: errors # off (default), errors or all
+```
+
+```json
+{
+  "id": "Qm7RtVbKzXcWpLsD",
+  "time": "2026-01-31T12:00:00Z",
+  "event": "request",
+  "severity": "info",
+  "app": "shop",
+  "client_ip": "203.0.113.7",
+  "method": "GET",
+  "vhost": "shop.example.com",
+  "uri": "/old-page",
+  "status": 404,
+  "user_agent": "curl/8.5.0"
+}
+```
+
+- `errors` sends requests that were answered with 4xx or 5xx. `all` sends every request, which can be a lot.
+- `status` is what the visitor got. 502 and 504 mean that the app did not answer, and 499 that the visitor left first. It is missing if the request ended without an answer.
+- `app` is missing if no app has the domain, which gives 421. That is common when someone scans addresses.
+- A blocked request gives both a `request_blocked` event and a `request` with status 403. Requests from a blocked address or to a blocked path are also included, with status 403.
+- The path is masked as in events, and the query string is never sent.
+- The access log has a connection and a memory of its own, for the latest 10,000 requests. If the log server is slow or gone, requests can be lost, but they never delay or push out events. The WAF's own log says how many were lost.
+- These requests are not in `GET /v1/events`. Requests to the admin API are not in the access log.

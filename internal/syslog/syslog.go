@@ -87,6 +87,8 @@ type Sender struct {
 	conn     net.Conn
 	hungUp   chan struct{} // closed when the server ends conn
 	reported bool          // the current outage is in the log
+	lost     uint64        // events that are gone, but not in the log yet
+	lostSaid time.Time     // when the log last told about lost events
 }
 
 // Start sends the events from number from and on in the background.
@@ -132,14 +134,14 @@ func (s *Sender) finishing() bool {
 func (s *Sender) run() {
 	defer close(s.done)
 	defer s.hangUp()
+	defer s.countLost(0, true)
 	wait := minWait
 	for s.ctx.Err() == nil {
 		// Checked before reading, so that nothing added before Finish is left.
 		finishing := s.finishing()
 		batch := s.events.Read(s.next, "", batchSize)
-		if batch.Missed > 0 {
-			s.log.Warn("events were lost before they could be sent to the log server", "events", batch.Missed)
-		}
+		s.next += batch.Missed // counted once, even if the sending fails
+		s.countLost(batch.Missed, false)
 		if len(batch.Events) == 0 {
 			if finishing {
 				return
@@ -179,6 +181,16 @@ func (s *Sender) run() {
 		case <-time.After(wait):
 		}
 		wait = min(2*wait, maxWait)
+	}
+}
+
+// countLost tells about lost events, but not so often that it floods the log
+// when the server is too slow.
+func (s *Sender) countLost(n uint64, now bool) {
+	s.lost += n
+	if s.lost > 0 && (now || time.Since(s.lostSaid) >= time.Minute) {
+		s.log.Warn("events were lost before they could be sent to the log server", "events", s.lost)
+		s.lost, s.lostSaid = 0, time.Now()
 	}
 }
 

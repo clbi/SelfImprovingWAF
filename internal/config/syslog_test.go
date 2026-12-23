@@ -9,6 +9,10 @@ func TestSyslog(t *testing.T) {
 	const apps = "\napps:\n  - {name: a, domains: [a.test], upstreams: ['http://a']}\n"
 	for _, tt := range []struct{ syslog, problem string }{
 		{"{address: 'soc.internal:6514', ca: /ca.pem, cert: /c.pem, key: /k.pem}", ""},
+		{"{address: 'soc.internal:6514', access_log: errors}", ""},
+		{"{address: 'soc.internal:6514', access_log: off}", ""},
+		{"{address: 'soc.internal:6514', access_log: some}", "syslog.access_log"},
+		{"{access_log: all}", "syslog.address"},
 		{"{address: 'soc.internal'}", "syslog.address"},
 		{"{address: ':6514'}", "syslog.address"},
 		{"{ca: /ca.pem}", "syslog.address"},

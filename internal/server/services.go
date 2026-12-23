@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/clbi/SelfImprovingWAF/internal/appmap"
@@ -27,9 +28,10 @@ type services struct {
 	blocks  *blocklist.List
 	limits  visitorLimits
 
-	sender       *syslog.Sender // nil when events are not sent
-	senderConfig syslog.Config
-	sent         uint64 // the first event to send, when there is no sender
+	happened feed // sends events
+	// requests is the access log. It has a memory and a connection of its own,
+	// so that many requests never delay or push out events.
+	requests feed
 }
 
 // newServices starts the services. What the scanner finds goes to the runtime
@@ -53,12 +55,14 @@ func newServices(dataDir string, log *slog.Logger, current func() *runtime) (*se
 	manager := scanner.NewManager(sink, scanner.FileStore{Dir: dir}, log)
 	manager.OnScan = func(app string, ended bool, err error) { list.Add(scanEvent(app, ended, err)) }
 	return &services{
-		dataDir: dataDir,
-		log:     log,
-		rules:   store,
-		events:  list,
-		blocks:  blocks,
-		scanner: manager,
+		dataDir:  dataDir,
+		log:      log,
+		rules:    store,
+		events:   list,
+		happened: feed{list: list},
+		requests: feed{list: events.NewLog()},
+		blocks:   blocks,
+		scanner:  manager,
 	}, nil
 }
 
@@ -89,20 +93,39 @@ func (s *services) apply(cfg *config.Config) {
 	}
 }
 
-// applySyslog replaces the sender if its settings have changed. The new one goes
-// on where the old one stopped.
-func (s *services) applySyslog(cfg *config.Config) {
-	settings, wanted := cfg.Syslog.SenderConfig()
-	if s.sender != nil && wanted && settings == s.senderConfig {
+// feed sends a log of events to the log server.
+type feed struct {
+	list   *events.Log
+	sender *syslog.Sender // nil when nothing is sent
+	config syslog.Config
+	sent   uint64 // the first event to send, when there is no sender
+}
+
+// apply replaces the sender if its settings have changed. The new one goes on
+// where the old one stopped.
+func (f *feed) apply(settings syslog.Config, wanted bool, log *slog.Logger) {
+	if f.sender != nil && wanted && settings == f.config {
 		return
 	}
-	if s.sender != nil {
-		s.sent = s.sender.Stop()
-		s.sender = nil
+	if f.sender != nil {
+		f.sent = f.sender.Stop()
+		f.sender = nil
 	}
 	if wanted {
-		s.sender, s.senderConfig = syslog.Start(settings, s.events, s.sent, s.log), settings
+		f.sender, f.config = syslog.Start(settings, f.list, f.sent, log), settings
 	}
+}
+
+func (f *feed) finish(ctx context.Context) {
+	if f.sender != nil {
+		f.sender.Finish(ctx)
+	}
+}
+
+func (s *services) applySyslog(cfg *config.Config) {
+	settings, wanted := cfg.Syslog.SenderConfig()
+	s.happened.apply(settings, wanted, s.log)
+	s.requests.apply(settings, wanted && cfg.Syslog.LogsAccess(0), s.log.With("sends", "access log"))
 }
 
 // syslogTimeout is how long the last events may take to send at shutdown.
@@ -113,11 +136,12 @@ func (s *services) close() { s.scanner.Close() }
 // sayGoodbye is called last, so that the log server gets every event.
 func (s *services) sayGoodbye() {
 	s.events.Add(events.Event{Type: events.Stopped})
-	if s.sender != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), syslogTimeout)
-		defer cancel()
-		s.sender.Finish(ctx)
-	}
+	ctx, cancel := context.WithTimeout(context.Background(), syslogTimeout)
+	defer cancel()
+	var wg sync.WaitGroup
+	wg.Go(func() { s.happened.finish(ctx) })
+	wg.Go(func() { s.requests.finish(ctx) })
+	wg.Wait()
 }
 
 func scanEvent(app string, ended bool, err error) events.Event {
