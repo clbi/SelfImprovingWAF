@@ -30,7 +30,7 @@ jobs:
           fi
       - name: Module files are tidy
         run: go mod tidy -diff
-      - run: go vet ./...
+      - run: go vet -tags e2e ./...
       - run: go test -race ./...
       - name: Static build
         run: CGO_ENABLED=0 go build -trimpath -o /dev/null ./cmd/waf
@@ -44,3 +44,10 @@ jobs:
         run: docker build --build-arg VERSION=ci -t waf .
       - name: Proxy a request, then reload
         run: scripts/container-test.sh waf
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.x"
+      - name: Protect a real app
+        run: go test -tags e2e -count=1 -v ./e2e
+        env:
+          WAF_IMAGE: waf
