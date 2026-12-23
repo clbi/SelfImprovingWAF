@@ -173,6 +173,17 @@ func TestScanIsOnlyForAppsThatCanBeScanned(t *testing.T) {
 	}
 }
 
+func TestTheScannerSendsTheAppsRequestHeaders(t *testing.T) {
+	cfg, err := Parse([]byte("apps:\n  - {name: a, domains: [a.test], upstreams: ['http://a'], headers: {request: {set: {x-from-waf: s}}}}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, _, err := cfg.Apps[0].ScanTarget()
+	if err != nil || target.Header.Get("X-From-Waf") != "s" {
+		t.Errorf("header = %v, error %v", target.Header, err)
+	}
+}
+
 func TestHTTPSDomains(t *testing.T) {
 	cfg, err := Parse([]byte(`
 apps:

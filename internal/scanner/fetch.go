@@ -106,6 +106,9 @@ func (c *client) fetch(ctx context.Context, p string) (*response, error) {
 		return nil, err
 	}
 	req.Host = c.target.Host
+	for name, values := range c.target.Header {
+		req.Header[name] = values
+	}
 	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Accept", "text/html,application/json;q=0.9,*/*;q=0.8")
 

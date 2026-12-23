@@ -294,6 +294,44 @@ func TestExclusions(t *testing.T) {
 	}
 }
 
+func TestExcludedBodies(t *testing.T) {
+	t.Parallel()
+	const octet, attack = "application/octet-stream", "text=1%27+OR+%271%27%3D%271"
+	cfg := Config{ExtraContentTypes: []string{octet}, RequestBodyLimit: 1000,
+		Exclusions: []Exclusion{{Path: "/upload", Bodies: []string{"application/x-git", octet}}}}
+	for _, tt := range []struct {
+		name, method, path, contentType, body string
+		status                                int
+	}{
+		{"excluded", "POST", "/upload/1", octet, attack, 200},
+		{"with a parameter", "POST", "/upload", "Application/Octet-Stream; charset=utf-8", attack, 200},
+		{"larger than the limit", "POST", "/upload", octet, strings.Repeat("x", 5000), 200},
+		{"other path", "POST", "/login", octet, attack, 403},
+		{"dot segments", "POST", "/upload/%2e%2e/login", octet, attack, 403},
+		{"form", "POST", "/upload", form, attack, 403},
+		{"longer type", "POST", "/upload", octet + "x", attack, 403},
+		{"attack in the address", "POST", "/upload?" + attack, octet, "x", 403},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			resp, body, rec := serve(t, cfg, echo, request(tt.method, tt.path, tt.contentType, tt.body))
+			if resp.StatusCode != tt.status || tt.status == 200 && !strings.Contains(body, tt.body) {
+				t.Errorf("status %d, want %d; %d bytes back; events %+v", resp.StatusCode, tt.status, len(body), rec.events)
+			}
+		})
+	}
+	two := request("POST", "/upload", octet, attack)
+	two.Header.Add("Content-Type", form)
+	if resp, _, _ := serve(t, cfg, echo, two); resp.StatusCode != 403 {
+		t.Errorf("two content types: status %d", resp.StatusCode)
+	}
+	for _, e := range []Exclusion{{Bodies: []string{"application/json"}}, {Bodies: []string{"*/*"}}, {Bodies: []string{octet}, Rules: []int{942100}}} {
+		if _, err := New(Config{Exclusions: []Exclusion{e}}); err == nil {
+			t.Errorf("%+v was accepted", e)
+		}
+	}
+}
+
 func TestResponseInspection(t *testing.T) {
 	t.Parallel()
 	leak := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

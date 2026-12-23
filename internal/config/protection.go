@@ -31,6 +31,8 @@ type Exclusion struct {
 	Rules []int `yaml:"rules"`
 	// Params limits the exclusion to these request parameters.
 	Params []string `yaml:"params"`
+	// Bodies are content types whose bodies are not inspected, such as files.
+	Bodies []string `yaml:"bodies"`
 }
 
 // CoreRules returns the settings for the core rules.
