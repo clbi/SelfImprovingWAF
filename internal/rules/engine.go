@@ -397,10 +397,10 @@ func affects(r *Rule, changed []Endpoint) bool {
 		if len(m.path) == 0 {
 			// A rule about the whole app is affected where its field is used.
 			return slices.ContainsFunc(r.Evidence.Endpoints, func(e Endpoint) bool {
-				return sameMethod(e.Method, c.Method) && parsePattern(e.Path).match(path) == yes
+				return sameMethod(e.Method, c.Method) && parsePattern(e.Path).match(path, false) == yes
 			})
 		}
-		return sameMethod(m.method, c.Method) && m.scope(path) == yes
+		return sameMethod(m.method, c.Method) && m.scope(path, false) == yes
 	})
 }
 
@@ -593,8 +593,8 @@ func remind(t *tx, app string, cfg AppConfig) {
 	if cfg.Mode != ModeAuto {
 		return
 	}
-	// A single visitor can cause this by sending what the rule should stop, so
-	// a person must get to know.
+	// A few visitors can cause this by sending what the rule should stop, so a
+	// person must get to know.
 	remindOf(NotifyWaiting, "%d rules have enough evidence but do not activate themselves, because they would have blocked some requests, or it could not be determined. Replay them to see which requests, then approve or reject them.",
 		func(r *Rule) bool {
 			trial, ok := awaiting(r)
@@ -628,7 +628,7 @@ func mature(r *Rule, cfg AppConfig, at time.Time) bool {
 // ready reports whether a rule may activate itself, apart from the replay.
 func ready(r *Rule, cfg AppConfig, now time.Time) bool {
 	trial, ok := awaiting(r)
-	return ok && mature(r, cfg, now) && trial.quietSince(now.Add(-cfg.ShadowQuiet))
+	return ok && mature(r, cfg, now) && trial.quietSince(now.Add(-cfg.ShadowQuiet), cfg.objectors())
 }
 
 func (e *Engine) activateReady(ctx context.Context, app string, cfg AppConfig) error {
@@ -653,8 +653,8 @@ func (e *Engine) activateReady(ctx context.Context, app string, cfg AppConfig) e
 	var activated []string
 	err = e.store.update(func(t *tx) error {
 		for i, report := range reports {
-			// A replay of nothing proves nothing.
-			if report.Evaluated == 0 || report.WouldBlock > 0 || report.Undetermined > 0 {
+			// A replay that allowed nothing proves nothing.
+			if report.Evaluated == report.WouldBlock || report.against >= cfg.objectors() {
 				continue
 			}
 			r, err := t.get(app, waiting[i].ID)

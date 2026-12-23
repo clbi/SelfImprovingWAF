@@ -101,11 +101,22 @@ type Trial struct {
 	Undetermined     int64     `json:"undetermined"`
 	LastHit          time.Time `json:"last_hit,omitzero"`
 	LastUndetermined time.Time `json:"last_undetermined,omitzero"`
+	// Against is when each of the latest independent sources last sent
+	// something that spoke against the condition, newest first. It holds at
+	// most maxObjectors times.
+	Against []time.Time `json:"against,omitempty"`
 }
 
-// quietSince reports whether nothing has spoken against the condition since t.
-func (tr Trial) quietSince(t time.Time) bool {
-	return !tr.Since.After(t) && !tr.LastHit.After(t) && !tr.LastUndetermined.After(t)
+// quietSince reports whether fewer than the given number of independent sources
+// have spoken against the condition since t.
+func (tr Trial) quietSince(t time.Time, sources int) bool {
+	n := 0
+	for _, at := range tr.Against {
+		if at.After(t) {
+			n++
+		}
+	}
+	return !tr.Since.After(t) && n < sources
 }
 
 // Entry is one line of a rule's history.

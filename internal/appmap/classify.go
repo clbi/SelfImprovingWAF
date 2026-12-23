@@ -21,7 +21,7 @@ var (
 	tokenRE   = regexp.MustCompile(`^[A-Za-z0-9_\-+/=.~]+$`)
 	phoneRE   = regexp.MustCompile(`^(?:\+|0)[0-9 ()/-]{7,18}$`)
 	// personRE matches Swedish personal identity numbers.
-	personRE = regexp.MustCompile(`\b(?:[0-9]{2})?([0-9]{6})[-+]?([0-9]{4})\b`)
+	personRE = regexp.MustCompile(`\b(?:[0-9]{2})?([0-9]{6})[-+ ]?([0-9]{4})\b`)
 	cardRE   = regexp.MustCompile(`\b[0-9](?:[ -]?[0-9]){12,18}\b`)
 )
 
@@ -185,7 +185,11 @@ var sensitiveWords = wordSet(`
 var sensitiveStems = []string{
 	"passw", "secret", "token", "credential", "session", "email", "phone",
 	"username", "address", "adress", "creditcard", "personnum", "lösen",
-	"losen", "hemlig", "private",
+	"losen", "hemlig", "private", "pwd", "passc", "passph", "pincode", "pinkod",
+	"apikey", "accesskey", "licensekey", "authcode", "cardn", "cardh", "kortn",
+	"expiry", "personnr", "birth", "födel", "fodel", "social", "firstname",
+	"lastname", "givenname", "familyname", "förnamn", "fornamn", "efternamn",
+	"diagnos", "sjukdom", "inkomst", "bankgiro", "clearing",
 }
 
 func wordSet(s string) map[string]bool {

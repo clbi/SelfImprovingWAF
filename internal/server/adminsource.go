@@ -124,9 +124,19 @@ func (a adminMaps) Examples(_ context.Context, app, endpoint string) ([]adminapi
 		return nil, err
 	}
 	var out []adminapi.Example
+	m := l.Snapshot()
 	for _, ex := range l.Examples(splitEndpoint(endpoint)) {
+		// As on disk, names that few visitors have used are left out, since
+		// they can be anything a visitor happened to send.
+		e := m.Endpoint(ex.Method, ex.Path)
+		if e == nil || !e.Seen.Confirmed && e.Scan == nil {
+			ex.Path = appmap.UnconfirmedField
+		}
 		example := adminapi.Example{ID: ex.ID, Time: ex.Time, Endpoint: ex.Method + " " + ex.Path, Status: ex.Status}
 		for _, in := range ex.Inputs {
+			if e == nil || !confirmedField(e, in) {
+				in.Name, in.Value, in.Masked = appmap.UnconfirmedField, "", true
+			}
 			example.Fields = append(example.Fields, adminapi.ExampleField{
 				In: string(in.Location), Name: in.Name, Value: in.Value, Masked: in.Masked,
 			})
@@ -134,6 +144,11 @@ func (a adminMaps) Examples(_ context.Context, app, endpoint string) ([]adminapi
 		out = append(out, example)
 	}
 	return out, nil
+}
+
+func confirmedField(e *appmap.Endpoint, in appmap.ExampleInput) bool {
+	f := e.Field(in.Location, in.Name)
+	return f != nil && f.Seen.Confirmed
 }
 
 func (a adminMaps) DeleteExamples(_ context.Context, app, endpoint string) (int, error) {

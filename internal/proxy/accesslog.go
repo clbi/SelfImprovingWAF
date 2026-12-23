@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bufio"
 	"log/slog"
 	"net"
 	"net/http"
@@ -65,5 +66,17 @@ func (r *recorder) Write(b []byte) (int, error) {
 	return n, err
 }
 
-// Unwrap lets http.ResponseController reach flushing and WebSocket upgrades.
+// Flush and Hijack are here because the core rules only pass on what the writer
+// itself can do. Without them neither event streams nor WebSockets work.
+func (r *recorder) Flush() { http.NewResponseController(r.ResponseWriter).Flush() }
+
+func (r *recorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, rw, err := http.NewResponseController(r.ResponseWriter).Hijack()
+	if err == nil && r.status == 0 {
+		r.status = http.StatusSwitchingProtocols
+	}
+	return conn, rw, err
+}
+
+// Unwrap gives http.ResponseController the rest, such as deadlines.
 func (r *recorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }

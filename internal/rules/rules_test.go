@@ -277,6 +277,9 @@ func TestVerdicts(t *testing.T) {
 		{"access mapped address", access, from(req("GET", "/admin"), "::ffff:10.1.2.3"), Allowed},
 		{"access outside", access, from(req("GET", "/admin/users"), "203.0.113.1"), Violates},
 		{"access other spelling", access, from(req("GET", "//ADMIN;x=1/"), "203.0.113.1"), Violates},
+		{"access format", access, from(req("GET", "/admin.json"), "203.0.113.1"), Violates},
+		{"access trailing space and dot", access, from(req("GET", "/admin.%20/"), "203.0.113.1"), Violates},
+		{"access public script", access, from(req("GET", "/admin.js"), "203.0.113.1"), NotApplicable},
 		{"access other path", access, from(req("GET", "/administrators"), "203.0.113.1"), NotApplicable},
 		{"access unknown client", access, req("GET", "/admin"), Undetermined},
 	} {
@@ -396,8 +399,10 @@ func TestAutoMode(t *testing.T) {
 	x.sync()
 	x.wantState(KindLimits, "quantity", StateProposed)
 
-	// A shadow hit delays its own rule only.
-	x.wantStatus("POST", "/orders/1?quantity=51", 200)
+	// Shadow hits from several sources delay their own rule only.
+	for _, client := range []string{"203.0.113.9:1", "198.51.100.9:1", "192.0.2.9:1"} {
+		x.send("POST", "/orders/1?quantity=51", client)
+	}
 	x.now = start.Add(7 * day)
 	x.sync()
 	x.wantState(KindLimits, "quantity", StateProposed)
@@ -437,13 +442,75 @@ func TestAutoMode(t *testing.T) {
 	x.wantStatus("POST", "/orders/1?quantity=60", 403)
 }
 
+func TestFewVisitorsCannotKeepProtectionOff(t *testing.T) {
+	x := newFixture(t, AppConfig{Mode: ModeAuto})
+	odd := parse(httptest.NewRequest("POST", "/orders/1?quantity=99&isAdmin=1", nil))
+	x.f.examples = append(x.f.examples, Example{ID: "odd1", Source: "odd1", Request: odd}, Example{ID: "odd2", Source: "odd2", Request: odd})
+	x.sync()
+	x.now = start.Add(7 * day)
+	// Two networks, however many addresses and requests.
+	for _, client := range []string{"203.0.113.9:1", "203.0.113.10:1", "198.51.100.9:1", "203.0.113.11:1"} {
+		x.send("POST", "/orders/1?quantity=99&isAdmin=1", client)
+	}
+	x.sync()
+	x.wantState(KindLimits, "quantity", StateActive)
+	x.wantState(KindUnknownField, "", StateActive)
+
+	// In an app where one source is enough to learn from, its word counts.
+	x = newFixture(t, AppConfig{Mode: ModeAuto, MinSources: 1})
+	x.sync()
+	x.now = start.Add(7 * day)
+	x.wantStatus("POST", "/orders/1?quantity=99", 200)
+	x.sync()
+	x.wantState(KindLimits, "quantity", StateProposed)
+}
+
+func TestNoWayAroundEnforcedRules(t *testing.T) {
+	x := newFixture(t, AppConfig{})
+	x.f.snap.Endpoints = append(x.f.snap.Endpoints, MapEndpoint{Endpoint: Endpoint{"GET", "/Orders/list"}, LearnedSince: start})
+	x.sync()
+	for _, r := range mustRules(t, x) {
+		if r.Kind == KindUnknownField && r.Endpoint.Method == "POST" {
+			if _, err := x.Approve("shop", r.ID, r.Version); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	x.wantStatus("POST", "/orders/1?quantity=2", 200)
+	x.wantStatus("POST", "/ORDERS/1?isAdmin=1", 403)
+	x.wantStatus("POST", "/ORDERS/1?quantity=2", 200)
+
+	h, _ := x.Middleware("shop", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	r := httptest.NewRequest("POST", "/orders/1?quantity=2", nil)
+	r.Header.Set("Incomplete", "1")
+	w := httptest.NewRecorder()
+	if h.ServeHTTP(w, r); w.Code != 403 {
+		t.Errorf("a request that could not be read gave %d", w.Code)
+	}
+}
+
+func mustRules(t *testing.T, x *fixture) []Rule {
+	t.Helper()
+	list, err := x.Rules("shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return list
+}
+
 func TestAutoModeNeedsEvidence(t *testing.T) {
 	for name, change := range map[string]func(*fakes){
 		"few sources": func(f *fakes) { f.snap.Endpoints[0].Fields[1].Sources = 19 },
 		"no examples": func(f *fakes) { f.examples = nil },
-		"replay blocks": func(f *fakes) {
+		"replay blocks everything": func(f *fakes) {
 			f.examples[0].Request.Fields[0].Text = "99"
 			f.examples[0].Request.Fields[1].Text = "99"
+		},
+		"replay blocks several sources": func(f *fakes) {
+			for _, source := range []string{"b", "c", "d"} {
+				odd := parse(httptest.NewRequest("POST", "/orders/1?quantity=99", nil))
+				f.examples = append(f.examples, Example{ID: source, Source: source, Request: odd})
+			}
 		},
 		"replay is masked": func(f *fakes) {
 			f.examples[0].Request.Fields[0].Masked, f.examples[0].Request.Fields[1].Masked = true, true
@@ -469,9 +536,11 @@ func TestAutoModeNeedsEvidence(t *testing.T) {
 
 func TestTellsWhenARuleCannotActivateItself(t *testing.T) {
 	x := newFixture(t, AppConfig{Mode: ModeAuto})
-	// One visitor signs up as an administrator before the rule is in force.
-	x.f.examples = append(x.f.examples, Example{ID: "x2", Time: start, Source: "b",
-		Request: parse(httptest.NewRequest("POST", "/orders/1?role=admin", nil))})
+	// Some visitors sign up as administrators before the rule is in force.
+	for _, source := range []string{"b", "c", "d"} {
+		x.f.examples = append(x.f.examples, Example{ID: "x" + source, Time: start, Source: source,
+			Request: parse(httptest.NewRequest("POST", "/orders/1?role=admin", nil))})
+	}
 	x.sync()
 	x.now = start.Add(10 * day)
 	x.sync()
@@ -666,9 +735,18 @@ func TestCookieRulesCoverTheApp(t *testing.T) {
 	for _, target := range []string{"/other", "/never/seen"} {
 		req := parse(httptest.NewRequest("GET", target, nil))
 		req.Fields = append(req.Fields, FieldValue{InCookie, "session", value(strings.Repeat("a", 13))})
+		req.Incomplete = true // the body has nothing to do with cookies
+		normal := req
+		normal.Fields = []FieldValue{{InCookie, "session", value("abc")}}
 		blocked := false
 		for it := range (*x.store.sets.Load())["shop"].enforced.lookup(req.Path) {
+			if it.kind != KindLimits {
+				continue
+			}
 			blocked = blocked || it.matcher.evaluate(&req) == Violates
+			if v := it.matcher.evaluate(&normal); v != Allowed {
+				t.Errorf("a normal cookie on a large request to %s: %s", target, v)
+			}
 		}
 		if !blocked {
 			t.Errorf("a long cookie got through to %s", target)
@@ -684,6 +762,28 @@ func TestCookieRulesCoverTheApp(t *testing.T) {
 	x.now = x.now.Add(day)
 	x.sync()
 	x.wantState(KindLimits, "session", StateActive)
+}
+
+func TestAppRulesDoNotHideOtherSpellings(t *testing.T) {
+	x := newFixture(t, AppConfig{})
+	x.f.snap.Endpoints[0] = withCookie(x.f.snap.Endpoints[0], "session", MapField{Types: []string{TypeInteger}})
+	x.sync()
+	x.approve(KindType, "session")
+	x.approve(KindUnknownField, "")
+	req := parse(httptest.NewRequest("POST", "/ORDERS/1?role=admin", nil))
+	req.Fields = append(req.Fields, FieldValue{InCookie, "session", value("1")})
+	seen := map[Kind]Verdict{}
+	set := (*x.store.sets.Load())["shop"]
+	set.enforced.each(&req, func(it *item, v Verdict, _ error) bool {
+		if _, again := seen[it.kind]; again {
+			t.Errorf("the %s rule was tried twice", it.kind)
+		}
+		seen[it.kind] = v
+		return true
+	})
+	if seen[KindType] != Allowed || seen[KindUnknownField] != Violates {
+		t.Errorf("verdicts: %v", seen)
+	}
 }
 
 func TestLimitsWaitUntilSteady(t *testing.T) {
@@ -962,11 +1062,11 @@ func TestTemplatesWithASuffix(t *testing.T) {
 	for in, want := range map[string]tri{
 		"/static/app.js": yes, "/static/app.php": no, "/other/app.js": no, "/static/{file}.js": yes,
 	} {
-		if got := p.match(path(in)); got != want {
+		if got := p.match(path(in), false); got != want {
 			t.Errorf("match(%s) = %v, want %v", in, got, want)
 		}
 	}
-	if got := p.match([]Value{{Text: "static"}, {Masked: true}}); got != maybe {
+	if got := p.match([]Value{{Text: "static"}, {Masked: true}}, false); got != maybe {
 		t.Errorf("a masked file name gave %v", got)
 	}
 	any, literal := parsePattern("/static/{name}"), parsePattern("/static/app.js")

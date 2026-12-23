@@ -2,6 +2,7 @@ package rules
 
 import (
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"io"
 	"iter"
@@ -25,6 +26,7 @@ type item struct {
 	kind    Kind
 	state   State
 	version int
+	app     bool // about the whole app, and not one path
 	pending bool // this is a pending change, not the rule itself
 	matcher *matcher
 	blocked *atomic.Int64
@@ -38,7 +40,7 @@ type index struct {
 }
 
 func (x *index) add(it *item) {
-	if it.kind == KindAccess || len(it.matcher.path) == 0 {
+	if it.kind == KindAccess || it.app {
 		x.any = append(x.any, it)
 		return
 	}
@@ -64,8 +66,43 @@ func (x *index) lookup(path []Value) iter.Seq[*item] {
 	}
 }
 
+// each calls fn with every item that applies to the request, until it returns
+// false. When none is about the path as it is written, the request is read as a
+// forgiving server would, so that /API//users is no way around the rules for
+// /api/users.
+func (x *index) each(req *Request, fn func(*item, Verdict, error) bool) {
+	known := false
+	for it := range x.lookup(req.Path) {
+		verdict, err := evaluate(it, req)
+		if verdict == NotApplicable && err == nil {
+			continue
+		}
+		known = known || !it.app
+		if !fn(it, verdict, err) {
+			return
+		}
+	}
+	if known {
+		return
+	}
+	req = req.loose()
+	for it := range x.lookup(req.Path) {
+		if it.app {
+			continue // has had its say
+		}
+		verdict, err := evaluate(it, req)
+		if verdict == NotApplicable && err == nil {
+			continue
+		}
+		if !fn(it, verdict, err) {
+			return
+		}
+	}
+}
+
 func (s *ruleSet) add(e *entry) {
-	base := item{id: e.ID, kind: e.Kind, state: e.State, version: e.Version, blocked: e.blocked}
+	base := item{id: e.ID, kind: e.Kind, state: e.State, version: e.Version, blocked: e.blocked,
+		app: e.Kind != KindAccess && e.Endpoint.Path == ""}
 	if e.State == StateActive || e.State == StateProposed || e.State == StatePaused {
 		it := base
 		it.matcher = newMatcher(e.Kind, e.Endpoint, e.field(), e.Condition)
@@ -111,6 +148,9 @@ func (e *Engine) Middleware(app string, next http.Handler) (http.Handler, error)
 // check reports whether the request may continue. If not, it has answered.
 func (e *Engine) check(app string, set *ruleSet, w http.ResponseWriter, r *http.Request) bool {
 	req, err := e.parse(app, r)
+	if err == nil && req.Ambiguous && len(set.access) > 0 {
+		err = errAmbiguous
+	}
 	if err != nil {
 		// Without a path there is no telling whether an access rule applies.
 		if len(set.access) > 0 {
@@ -128,37 +168,49 @@ func (e *Engine) check(app string, set *ruleSet, w http.ResponseWriter, r *http.
 			return false
 		}
 	}
-	for it := range set.enforced.lookup(req.Path) {
-		verdict, err := evaluate(it, &req)
+	allowed := true
+	set.enforced.each(&req, func(it *item, verdict Verdict, err error) bool {
 		if err != nil {
 			e.log.Error("learned rule failed", "app", app, "rule", it.id, "error", err)
-			continue
+			return true
 		}
-		if verdict == Violates {
-			e.block(app, w, r, it, nil)
-			return false
+		// A request that cannot be read, for example because it is too large,
+		// must not be a way around the rule. The trial has shown whether normal
+		// requests are like that.
+		if verdict == Undetermined {
+			err = errUnreadable
 		}
+		if verdict != Allowed {
+			e.block(app, w, r, it, err)
+			allowed = false
+		}
+		return allowed
+	})
+	if !allowed {
+		return false
 	}
 
 	now := e.store.now()
-	for it := range set.trials.lookup(req.Path) {
-		verdict, err := evaluate(it, &req)
+	set.trials.each(&req, func(it *item, verdict Verdict, err error) bool {
 		if err != nil {
 			e.log.Error("rule on trial failed", "app", app, "rule", it.id, "error", err)
 			// Not knowing must not count in the rule's favour.
 			verdict = Undetermined
 		}
-		if verdict == NotApplicable {
-			continue
-		}
-		it.trial.count(verdict, now)
+		it.trial.count(verdict, now, req.Client)
 		if verdict == Violates {
 			e.log.Info("rule would have blocked", "app", app, "rule", it.id, "kind", string(it.kind),
 				"state", string(it.state), "pending_change", it.pending, "version", it.version)
 		}
-	}
+		return true
+	})
 	return true
 }
+
+var (
+	errAmbiguous  = errors.New("the path can be read in several ways")
+	errUnreadable = errors.New("not all of the request could be read")
+)
 
 func (e *Engine) parse(app string, r *http.Request) (req Request, err error) {
 	defer func() {

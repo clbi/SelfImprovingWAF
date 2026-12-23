@@ -4,7 +4,7 @@
 
 ## What is learned
 
-- **Endpoints:** method and path template, such as `GET /users/{id}`. Ids, dates, e-mail addresses and tokens become placeholders. When more than 30 addresses differ in one segment only, that segment becomes `{name}`.
+- **Endpoints:** method and path template, such as `GET /users/{id}`. Ids, dates, e-mail addresses and tokens become placeholders. When more than 30 addresses differ in one segment only, that segment becomes `{name}`. Addresses that only one or two visitors have asked for do not count towards the 30.
 - **Fields:** in the path, query, form, JSON body and cookies. For each: how often it is sent, what it looks like, its length, its range and real values.
 - **Behaviour:** status codes, media types, redirects, credentials, body size and response time.
 
@@ -18,7 +18,7 @@ Nothing is learned from requests that
 
 - the app answered with an error,
 - the core rules flagged, or that look like an attack,
-- apps may read in different ways, such as a malformed query or a body over 64 kB.
+- apps may read in different ways, such as a malformed query or a body over 64 kB, or that have more than 64 path segments or names over 256 bytes.
 
 Findings from the scanner are on the map, but never count as traffic.
 

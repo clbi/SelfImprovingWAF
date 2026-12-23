@@ -1,6 +1,10 @@
 package rules
 
-import "strings"
+import (
+	"path"
+	"strings"
+	"unicode"
+)
 
 // pattern is a parsed path template.
 type pattern []patternSegment
@@ -41,7 +45,7 @@ func (p pattern) key() string {
 
 // match reports whether path fits the template. The result is undetermined
 // when that depends on a masked segment.
-func (p pattern) match(path []Value) tri {
+func (p pattern) match(path []Value, anyCase bool) tri {
 	if len(p) != len(path) {
 		return no
 	}
@@ -55,7 +59,7 @@ func (p pattern) match(path []Value) tri {
 			if !strings.HasSuffix(path[i].Text, s.suffix) {
 				return no
 			}
-		case path[i].Text != s.text:
+		case path[i].Text != s.text && !(anyCase && strings.EqualFold(path[i].Text, s.text)):
 			return no
 		}
 	}
@@ -133,11 +137,32 @@ func accessMatch(prefix, path []Value) tri {
 		switch {
 		case path[i].Masked:
 			result = maybe
-		case !strings.EqualFold(prefix[i].Text, path[i].Text):
+		case !sameSegment(prefix[i].Text, path[i].Text):
 			return no
 		}
 	}
 	return result
+}
+
+// sameSegment compares segments the way the most forgiving servers do: without
+// regard to case, to space around the name or to dots after it, and with an
+// extension that only picks a format, as in /admin.json.
+func sameSegment(name, seg string) bool {
+	blank := func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }
+	seg = strings.TrimLeftFunc(seg, blank)
+	seg = strings.TrimRightFunc(seg, func(r rune) bool { return blank(r) || r == '.' })
+	if strings.EqualFold(name, seg) {
+		return true
+	}
+	ext := path.Ext(seg)
+	return ext != "" && path.Ext(name) == "" && !assetExt[strings.ToLower(ext)] &&
+		strings.EqualFold(name, strings.TrimSuffix(seg, ext))
+}
+
+// assetExt are files that public pages may need, such as /dashboard.js.
+var assetExt = map[string]bool{
+	".js": true, ".mjs": true, ".css": true, ".map": true, ".png": true, ".jpg": true, ".jpeg": true, ".gif": true,
+	".svg": true, ".webp": true, ".avif": true, ".ico": true, ".woff": true, ".woff2": true, ".ttf": true,
 }
 
 func literalPath(path string) []Value {
