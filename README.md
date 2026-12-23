@@ -36,6 +36,10 @@ sudo systemctl enable --now waf
 
 Set `data_dir: /var/lib/waf` in `waf.yaml`. Read the log with `journalctl -u waf`, and reload the configuration with `systemctl reload waf`. In an unprivileged LXC, turn on the `nesting` feature, which systemd needs to isolate the service.
 
+### In place of Caddy
+
+[Replace Caddy](docs/replace-caddy.md) describes how to run the WAF next to Caddy with the same configuration and certificates, compare them with `waf compare`, and move the traffic in a way that can be undone.
+
 ### Behind another proxy
 
 If a load balancer, CDN or other proxy sends traffic to the WAF, list its addresses:

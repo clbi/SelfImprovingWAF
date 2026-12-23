@@ -1,7 +1,13 @@
 package config
 
 import (
+	"crypto/x509"
+	"encoding/pem"
 	"fmt"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -181,7 +187,50 @@ apps:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := cfg.HTTPSDomains(); len(got) != 1 || got[0] != "shop.example.com" {
-		t.Errorf("HTTPSDomains() = %v", got)
+	if got, files := cfg.HTTPSDomains(); len(got) != 1 || got[0] != "shop.example.com" || len(files) != 0 {
+		t.Errorf("HTTPSDomains() = %v, %v", got, files)
+	}
+}
+
+func TestCertificatesFromAFolder(t *testing.T) {
+	dir := t.TempDir()
+	server := httptest.NewUnstartedServer(nil)
+	server.StartTLS()
+	defer server.Close()
+	// The test certificate covers example.com, *.example.com and 127.0.0.1.
+	cert := server.TLS.Certificates[0]
+	key, err := x509.MarshalPKCS8PrivateKey(cert.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, block := range map[string]*pem.Block{
+		"a.key": {Type: "PRIVATE KEY", Bytes: key},
+		"a.crt": {Type: "CERTIFICATE", Bytes: cert.Certificate[0]},
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), pem.EncodeToMemory(block), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	settings := func(dir string) []byte {
+		return fmt.Appendf(nil, `
+tls: {certificate_dir: '%s'}
+apps:
+  - {name: a, domains: ["*.example.com"], upstreams: [http://a], https: true}
+  - {name: b, domains: ["*.example.org", 127.0.0.1, example.com], upstreams: [http://a]}
+`, dir)
+	}
+	cfg, err := Parse(settings(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	automatic, files := cfg.HTTPSDomains()
+	if !slices.Equal(automatic, []string{"example.com"}) || !slices.Equal(files, []string{"*.example.com"}) {
+		t.Errorf("HTTPSDomains() = %v, %v", automatic, files)
+	}
+	if _, err := Parse(settings(t.TempDir())); err == nil || !strings.Contains(err.Error(), "certificate_dir") {
+		t.Errorf("https without a certificate gave %v", err)
+	}
+	if _, err := Parse(settings(filepath.Join(dir, "missing"))); err == nil {
+		t.Error("a missing folder was accepted")
 	}
 }

@@ -191,6 +191,9 @@ func (c *Config) validate() error {
 	if u := c.TLS.DirectoryURL; u != "" && !strings.HasPrefix(u, "https://") {
 		fail("tls.directory_url: %q is not an https address", u)
 	}
+	if err := c.TLS.loadFiles(); err != nil {
+		fail("tls.certificate_dir: %w", err)
+	}
 	switch c.Log.Level {
 	case "debug", "info", "warn", "error":
 	default:
@@ -237,8 +240,8 @@ func (c *Config) validate() error {
 				fail("%s: domain %q is used more than once", where, d)
 			}
 			owners[d] = app.Name
-			if app.HTTPS != nil && *app.HTTPS && !canHaveCertificate(d) {
-				fail("%s: https is on, but %q cannot get a certificate automatically (leave https out to serve it over plain HTTP)", where, d)
+			if app.HTTPS != nil && *app.HTTPS && !canHaveCertificate(d) && !c.TLS.hasFileFor(d) {
+				fail("%s: https is on, but %q cannot get a certificate automatically and has none in tls.certificate_dir (leave https out to serve it over plain HTTP)", where, d)
 			}
 		}
 	}

@@ -2,7 +2,8 @@
 // applications it protects.
 //
 // "waf api PATH" calls the admin API of a running WAF. "waf sbom" lists what
-// the binary is built from. Send SIGHUP to reload the configuration file without downtime.
+// the binary is built from. "waf compare" checks that the WAF answers like the
+// proxy it is going to replace. Send SIGHUP to reload the configuration file without downtime.
 package main
 
 import (
@@ -37,6 +38,13 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "sbom" {
 		if err := writeSBOM(os.Args[2:], os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, "waf sbom:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "compare" {
+		if err := compare(os.Args[2:], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "waf compare:", err)
 			os.Exit(1)
 		}
 		return

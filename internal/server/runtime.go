@@ -135,12 +135,14 @@ func build(cfg *config.Config, log *slog.Logger, previous *runtime, svc *service
 }
 
 func (rt *runtime) buildTLS(cfg *config.Config, previous *runtime) error {
-	domains := cfg.HTTPSDomains()
-	if len(domains) == 0 {
+	automatic, fromFiles := cfg.HTTPSDomains()
+	if len(automatic)+len(fromFiles) == 0 {
 		return nil
 	}
 	settings := autotls.Config{
-		Domains:      domains,
+		Domains:      automatic,
+		FileDomains:  fromFiles,
+		CertDir:      cfg.TLS.CertificateDir,
 		StorageDir:   filepath.Join(cfg.DataDir, "tls"),
 		Email:        cfg.TLS.Email,
 		DirectoryURL: cfg.TLS.DirectoryURL,
