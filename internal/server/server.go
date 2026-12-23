@@ -46,6 +46,8 @@ const (
 	kindHTTP  kind = "http"
 	kindHTTPS kind = "https"
 	kindAdmin kind = "admin"
+	// kindAdminTLS is the admin API over HTTPS.
+	kindAdminTLS kind = "admin over HTTPS"
 )
 
 type listener struct {
@@ -108,6 +110,11 @@ func (s *Server) apply(cfg *config.Config) error {
 	}
 	if cfg.Admin.IsEnabled() {
 		wanted[cfg.Admin.Listen] = kindAdmin
+		if cfg.Admin.TLS != nil {
+			wanted[cfg.Admin.Listen] = kindAdminTLS
+		} else if !cfg.Admin.IsLocal() {
+			next.log.Warn("the admin API is reachable from outside without TLS, so its tokens can be read on the way")
+		}
 	}
 	opened := map[string]net.Listener{}
 	abort := func(err error) error {
@@ -221,7 +228,16 @@ func (s *Server) serve(ln net.Listener, k kind, rt *runtime) *listener {
 		ErrorLog:          slog.NewLogLogger(s.liveLogger().Handler(), slog.LevelDebug),
 	}
 	serve := srv.Serve
-	if k == kindHTTPS {
+	switch k {
+	case kindAdminTLS:
+		srv.TLSConfig = &tls.Config{GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+			if cert := s.current.Load().adminCert; cert != nil {
+				return cert, nil
+			}
+			return nil, errors.New("HTTPS is turned off for the admin API")
+		}}
+		serve = func(ln net.Listener) error { return srv.ServeTLS(ln, "", "") }
+	case kindHTTPS:
 		srv.TLSConfig = rt.tls.TLSConfig()
 		// The listener outlives the manager it was started with.
 		srv.TLSConfig.GetCertificate = func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {

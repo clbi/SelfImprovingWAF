@@ -3,21 +3,58 @@ package server
 import (
 	"log/slog"
 	"net/http"
+	"strconv"
 
+	"github.com/clbi/SelfImprovingWAF/internal/adminapi"
 	"github.com/clbi/SelfImprovingWAF/internal/config"
 	"github.com/clbi/SelfImprovingWAF/internal/crs"
+	"github.com/clbi/SelfImprovingWAF/internal/rules"
 )
 
 // buildProtection puts the core rules in front of next.
-func (rt *runtime) buildProtection(app config.App, log *slog.Logger, next http.Handler) (http.Handler, error) {
+func (rt *runtime) buildProtection(app config.App, log *slog.Logger, events *adminapi.EventLog, next http.Handler) (http.Handler, error) {
 	settings := app.Protection.CoreRules()
-	settings.OnEvent = func(e crs.Event) { logAttack(log, e) }
+	settings.OnEvent = func(e crs.Event) {
+		logAttack(log, e)
+		events.Add(attackEvent(app.Name, e))
+	}
 	waf, err := crs.New(settings)
 	if err != nil {
 		return nil, err
 	}
 	rt.onDrained = append(rt.onDrained, waf.Close)
 	return waf.Middleware(next), nil
+}
+
+// attackEvent describes what the core rules did for the admin API.
+func attackEvent(app string, e crs.Event) adminapi.Event {
+	out := adminapi.Event{
+		ID: e.ID, Time: e.Time, App: app, Kind: adminapi.EventSuspected, Source: adminapi.SourceCoreRules,
+		Client: e.ClientIP, Method: e.Method, Path: e.Path, Score: e.InboundScore, WouldBlock: e.WouldBlock,
+	}
+	if e.Blocked {
+		out.Kind = adminapi.EventBlocked
+	}
+	for _, m := range e.Matches {
+		out.Rules = append(out.Rules, strconv.Itoa(m.RuleID))
+		out.Fields = append(out.Fields, m.Fields...)
+	}
+	return out
+}
+
+// ruleEvent describes a request that a learned rule or an access rule stopped.
+func ruleEvent(b rules.Block) adminapi.Event {
+	out := adminapi.Event{
+		ID: b.ID, Time: b.Time, App: b.App, Kind: adminapi.EventBlocked, Source: adminapi.SourceLearnedRule,
+		Client: b.Client, Method: b.Method, Path: b.Path,
+	}
+	if b.Kind == rules.KindAccess {
+		out.Source = adminapi.SourceAccessRule
+	}
+	if b.Rule != "" {
+		out.Rules = []string{b.Rule}
+	}
+	return out
 }
 
 // logAttack leaves out values from the request, since they can be sensitive.

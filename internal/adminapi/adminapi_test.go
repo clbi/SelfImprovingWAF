@@ -161,7 +161,7 @@ type fixture struct {
 const initialConfig = `{"valid":true,"n":1}`
 
 func depsOf(f *fake, c *ConfigFile) Deps {
-	return Deps{Apps: f, Map: f, Examples: f, Rules: f, Scanner: f, Deploys: f, Notifications: f, Config: c}
+	return Deps{Apps: f, Map: f, Examples: f, Rules: f, Scanner: f, Deploys: f, Notifications: f, Events: NewEventLog(), Config: c}
 }
 
 func setup(t *testing.T, cfg Config) *fixture {

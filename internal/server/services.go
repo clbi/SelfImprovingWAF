@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"path/filepath"
 
+	"github.com/clbi/SelfImprovingWAF/internal/adminapi"
 	"github.com/clbi/SelfImprovingWAF/internal/appmap"
 	"github.com/clbi/SelfImprovingWAF/internal/config"
 	"github.com/clbi/SelfImprovingWAF/internal/rules"
@@ -19,6 +20,7 @@ type services struct {
 	log     *slog.Logger
 	scanner *scanner.Manager
 	rules   *rules.Store
+	events  *adminapi.EventLog
 }
 
 // newServices starts the services. What the scanner finds goes to the runtime
@@ -38,6 +40,7 @@ func newServices(dataDir string, log *slog.Logger, current func() *runtime) (*se
 		dataDir: dataDir,
 		log:     log,
 		rules:   store,
+		events:  adminapi.NewEventLog(),
 		scanner: scanner.NewManager(sink, scanner.FileStore{Dir: dir}, log),
 	}, nil
 }

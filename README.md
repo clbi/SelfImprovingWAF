@@ -43,6 +43,8 @@ See what the WAF is doing through its [admin API](docs/admin-api.md), which is o
 docker exec waf /waf api /v1/status
 ```
 
+To let another system follow events and control the WAF over the network, see [Connect another system](docs/admin-api.md#connect-another-system).
+
 Read the map of an app, and see which rules it has led to:
 
 ```sh
