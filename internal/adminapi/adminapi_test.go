@@ -20,12 +20,9 @@ import (
 
 	"github.com/clbi/SelfImprovingWAF/internal/blocklist"
 	"github.com/clbi/SelfImprovingWAF/internal/events"
-	"github.com/clbi/SelfImprovingWAF/internal/scanner"
 )
 
 const testToken = "0123456789abcdef0123456789abcdef"
-
-var _ Deploys = (*scanner.Manager)(nil)
 
 var t0 = time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 
@@ -100,7 +97,7 @@ func (f *fake) find(id string) (*Rule, error) {
 	return nil, ErrNotFound
 }
 
-func (f *fake) decide(id string, version int64, state string) (Rule, error) {
+func (f *fake) decide(id string, version int64, state string, by Decider) (Rule, error) {
 	r, err := f.find(id)
 	if err != nil {
 		return Rule{}, err
@@ -113,34 +110,35 @@ func (f *fake) decide(id string, version int64, state string) (Rule, error) {
 	}
 	r.State = state
 	r.Version++
+	r.History = append(r.History, RuleEvent{Version: r.Version, State: state, By: "person", Decider: by})
 	return *r, nil
 }
 
-func (f *fake) Approve(_ context.Context, _, id string, v int64) (Rule, error) {
-	return f.decide(id, v, "active")
+func (f *fake) Approve(_ context.Context, _, id string, v int64, by Decider) (Rule, error) {
+	return f.decide(id, v, "active", by)
 }
-func (f *fake) Reject(_ context.Context, _, id string, v int64) (Rule, error) {
-	return f.decide(id, v, "rejected")
+func (f *fake) Reject(_ context.Context, _, id string, v int64, by Decider) (Rule, error) {
+	return f.decide(id, v, "rejected", by)
 }
-func (f *fake) Retire(_ context.Context, _, id string, v int64) (Rule, error) {
-	return f.decide(id, v, "retired")
+func (f *fake) Retire(_ context.Context, _, id string, v int64, by Decider) (Rule, error) {
+	return f.decide(id, v, "retired", by)
 }
 
-func (f *fake) decideAll(choices []RuleChoice, state string) ([]RuleOutcome, error) {
+func (f *fake) decideAll(choices []RuleChoice, state string, by Decider) ([]RuleOutcome, error) {
 	var out []RuleOutcome
 	for _, c := range choices {
-		r, err := f.decide(c.ID, c.Version, state)
+		r, err := f.decide(c.ID, c.Version, state, by)
 		out = append(out, RuleOutcome{r, err})
 	}
 	return out, nil
 }
 
-func (f *fake) ApproveAll(_ context.Context, _ string, choices []RuleChoice) ([]RuleOutcome, error) {
-	return f.decideAll(choices, "active")
+func (f *fake) ApproveAll(_ context.Context, _ string, choices []RuleChoice, by Decider) ([]RuleOutcome, error) {
+	return f.decideAll(choices, "active", by)
 }
 
-func (f *fake) RejectAll(_ context.Context, _ string, choices []RuleChoice) ([]RuleOutcome, error) {
-	return f.decideAll(choices, "rejected")
+func (f *fake) RejectAll(_ context.Context, _ string, choices []RuleChoice, by Decider) ([]RuleOutcome, error) {
+	return f.decideAll(choices, "rejected", by)
 }
 
 func (f *fake) Findings(context.Context, string) ([]Finding, error) {
@@ -301,10 +299,19 @@ func TestEndpoints(t *testing.T) {
 		{"GET", "/v1/apps/shop/rules", "", 200, ""},
 		{"GET", "/v1/apps/shop/rules?state=proposed", "", 200, ""},
 		{"GET", "/v1/apps/shop/rules?state=odd", "", 400, "invalid_query"},
+		{"GET", "/v1/apps/shop/rules?pending=true", "", 200, ""},
+		{"GET", "/v1/apps/shop/rules?pending=1", "", 400, "invalid_query"},
+		{"GET", "/v1/apps/shop/rules?pending=", "", 400, "invalid_query"},
+		{"GET", "/v1/apps/shop/rules/r2", "", 200, ""},
+		{"GET", "/v1/apps/shop/rules/r2?x=1", "", 400, "invalid_query"},
+		{"GET", "/v1/apps/shop/rules/nope", "", 404, "not_found"},
+		{"GET", "/v1/apps/nope/rules/r2", "", 404, "unknown_app"},
 		{"POST", "/v1/apps/shop/rules/r2/replay", "", 200, ""},
 		{"POST", "/v1/apps/shop/rules/r2/replay", `{"x":1}`, 400, "invalid_body"},
 		{"POST", "/v1/apps/shop/rules/nope/replay", "", 404, "not_found"},
 		{"POST", "/v1/apps/shop/rules/r2/approve", version, 200, ""},
+		{"POST", "/v1/apps/shop/rules/r2/approve", `{"version":3,"actor":"a\nb"}`, 400, "invalid_body"},
+		{"POST", "/v1/apps/shop/rules/approve", `{"rules":[{"id":"r2","version":3}],"actor":"` + strings.Repeat("a", 201) + `"}`, 400, "invalid_body"},
 		{"POST", "/v1/apps/shop/rules/r2/approve", "", 400, "invalid_body"},
 		{"POST", "/v1/apps/shop/rules/r2/approve", `{"version":3} {}`, 400, "invalid_body"},
 		{"POST", "/v1/apps/shop/rules/r2/approve", "null", 400, "invalid_body"},
@@ -739,6 +746,41 @@ func TestServe(t *testing.T) {
 	for _, part := range []string{`"version":"v1.2.3"`, `"uptime_seconds":3600`, `"approval_mode":"approve"`} {
 		if !bytes.Contains(b, []byte(part)) {
 			t.Errorf("the status lacks %s: %s", part, b)
+		}
+	}
+}
+
+func TestWhoDecided(t *testing.T) {
+	fx := setup(t, Config{Clients: []Client{{Name: "soc", Token: testToken, Access: AccessOperate}}})
+	token := []string{"Authorization", "Bearer " + testToken}
+	want(t, fx.do("POST", "/v1/apps/shop/rules/r2/approve", `{"version":3,"actor":"Åsa"}`, token...), 200, "")
+	want(t, fx.do("POST", "/v1/apps/shop/rules/r1/retire", `{"version":1}`, token...), 200, "")
+	want(t, fx.do("POST", "/v1/apps/shop/rules/reject", `{"rules":[{"id":"r3","version":1}],"actor":"Bo"}`, token...), 200, "")
+	for id, by := range map[string]Decider{"r2": {"soc", "Åsa"}, "r1": {"soc", ""}, "r3": {"soc", "Bo"}} {
+		r := decode[Rule](t, fx.do("GET", "/v1/apps/shop/rules/"+id, "", token...))
+		if r.ID != id || len(r.History) != 1 || r.History[0].Decider != by {
+			t.Errorf("%s: got %+v, want a decision by %+v", id, r, by)
+		}
+	}
+	for _, line := range []string{"by=soc", "claimed_actor=Åsa", "claimed_actor=Bo"} {
+		if !strings.Contains(fx.log.String(), line) {
+			t.Errorf("%q is missing in the log:\n%s", line, &fx.log)
+		}
+	}
+}
+
+func TestRulesWithAPendingChange(t *testing.T) {
+	fx := setup(t, Config{})
+	fx.rules[1].Pending = &PendingChange{Loosens: true}
+	for query, ids := range map[string]string{
+		"pending=true": "r1", "pending=false": "r2 r3", "pending=true&state=proposed": "", "": "r1 r2 r3",
+	} {
+		var got []string
+		for _, r := range decode[page[Rule]](t, fx.do("GET", "/v1/apps/shop/rules?"+query, "")).Items {
+			got = append(got, r.ID)
+		}
+		if strings.Join(got, " ") != ids {
+			t.Errorf("%q gave %v, want %s", query, got, ids)
 		}
 	}
 }

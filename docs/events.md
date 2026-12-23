@@ -31,7 +31,7 @@ An event is a flat JSON object. Fields that do not apply are left out.
 | `request_blocked` | `warning` | A request was stopped. `id` is the reference that the visitor saw |
 | `request_suspected` | `notice` | A request matched core rules but was let through. `would_block` is true if only the app's `detect` mode saved it |
 | `block_added`, `block_removed` | `notice` | `target` is the address or network, and `message` the reason that was given |
-| `rule_changed` | `notice` | `action` says what happened to the rule in `rule_id`, such as `proposed`, `approved`, `rejected`, `paused` or `retired`. `by` is `person` or `waf` |
+| `rule_changed` | `notice` | `action` says what happened to the rule in `rule_id`, such as `proposed`, `approved`, `rejected`, `paused` or `retired`. `by` is `person` or `waf`. For a person, `client` is the client of the admin API, and `actor` is who decided according to that client. The WAF has not verified `actor` |
 | `scan_started`, `scan_finished` | `info` | A `message` on `scan_finished` means that the scan was interrupted |
 | `config_changed` | `notice` | A new configuration is in use. `by` is the client of the admin API, or `file` after a reload |
 | `login_failed` | `warning` | A request to the admin API had a missing or wrong token. At most one event a minute for each address |

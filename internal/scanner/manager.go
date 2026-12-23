@@ -14,6 +14,9 @@ import (
 // about to start.
 var ErrScanRunning = errors.New("scanner: a scan is already running")
 
+// ErrNotScanned means that the Manager has no such target.
+var ErrNotScanned = errors.New("scanner: the app is not scanned")
+
 // Manager scans a set of applications: each one when it is added, then
 // regularly, and again when it has been updated.
 type Manager struct {
@@ -94,7 +97,7 @@ func (m *Manager) AppUpdated(app string) error {
 	defer m.mu.Unlock()
 	w, ok := m.workers[app]
 	if !ok {
-		return fmt.Errorf("scanner: unknown app %q", app)
+		return ErrNotScanned
 	}
 	select {
 	case w.deploy <- struct{}{}:
@@ -115,7 +118,7 @@ func (m *Manager) StartScan(ctx context.Context, app string) error {
 	defer m.mu.Unlock()
 	w, ok := m.workers[app]
 	if !ok {
-		return fmt.Errorf("scanner: unknown app %q", app)
+		return ErrNotScanned
 	}
 	return w.requestScan()
 }

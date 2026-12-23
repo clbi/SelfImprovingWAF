@@ -3,10 +3,12 @@ package adminapi
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/clbi/SelfImprovingWAF/internal/events"
 )
@@ -35,6 +37,7 @@ func (s *API) routes() http.Handler {
 		"/v1/apps/{app}/map/changes":       {"GET": {AccessRead, s.forApp(s.getMapChanges)}},
 		"/v1/apps/{app}/examples":          {"GET": {AccessRead, s.forApp(s.getExamples)}, "DELETE": {AccessFull, s.forApp(s.deleteExamples)}},
 		"/v1/apps/{app}/rules":             {"GET": {AccessRead, s.forApp(s.getRules)}},
+		"/v1/apps/{app}/rules/{id}":        {"GET": {AccessRead, s.forApp(s.getRule)}},
 		"/v1/apps/{app}/rules/{id}/replay": {"POST": {AccessRead, s.forApp(s.replayRule)}},
 		"/v1/apps/{app}/rules/{id}/approve": {
 			"POST": {AccessOperate, s.forApp(s.decideRule("rule.approve", s.deps.Rules.Approve))}},
@@ -115,14 +118,15 @@ func (s *API) forApp(h appHandlerFunc) handlerFunc {
 	}
 }
 
-// audit logs an attempted change and its outcome.
-func (s *API) audit(r *http.Request, action, app, target string, err error) {
+// audit logs an attempted change and its outcome. more is further keys and values.
+func (s *API) audit(r *http.Request, action, app, target string, err error, more ...any) {
 	result := "ok"
 	if err != nil {
 		result = toAPIError(err).code
 	}
-	s.log.Info("admin change", "action", action, "app", app, "target", target, "result", result,
-		"by", callerOf(r).name, "remote", r.RemoteAddr)
+	args := []any{"action", action, "app", app, "target", target, "result", result,
+		"by", callerOf(r).name, "remote", r.RemoteAddr}
+	s.log.Info("admin change", append(args, more...)...)
 }
 
 // changeContext lets a change finish even if the client disconnects.
@@ -264,7 +268,7 @@ func (s *API) deleteExamples(w http.ResponseWriter, r *http.Request, app string)
 }
 
 func (s *API) getRules(w http.ResponseWriter, r *http.Request, app string) error {
-	q, err := parseQuery(r, "state", "limit", "cursor")
+	q, err := parseQuery(r, "state", "pending", "limit", "cursor")
 	if err != nil {
 		return err
 	}
@@ -272,13 +276,17 @@ func (s *API) getRules(w http.ResponseWriter, r *http.Request, app string) error
 	if state != "" && !slices.Contains(ruleStates, state) {
 		return errorf(http.StatusBadRequest, "invalid_query", "state must be one of %s", strings.Join(ruleStates, ", "))
 	}
+	pending := q.Get("pending")
+	if q.Has("pending") && pending != "true" && pending != "false" {
+		return errorf(http.StatusBadRequest, "invalid_query", "pending must be true or false")
+	}
 	rules, err := s.deps.Rules.Rules(r.Context(), app)
 	if err != nil {
 		return err
 	}
-	if state != "" {
-		rules = slices.DeleteFunc(slices.Clone(rules), func(r Rule) bool { return r.State != state })
-	}
+	rules = slices.DeleteFunc(slices.Clone(rules), func(r Rule) bool {
+		return state != "" && r.State != state || pending != "" && (r.Pending != nil) != (pending == "true")
+	})
 	p, err := paginate(q, rules, func(r Rule) string { return r.ID }, false)
 	if err != nil {
 		return err
@@ -302,13 +310,40 @@ func (s *API) replayRule(w http.ResponseWriter, r *http.Request, app string) err
 	return nil
 }
 
-func (s *API) decideRule(action string, decide func(context.Context, string, string, int64) (Rule, error)) appHandlerFunc {
+func (s *API) getRule(w http.ResponseWriter, r *http.Request, app string) error {
+	if _, err := parseQuery(r); err != nil {
+		return err
+	}
+	rules, err := s.deps.Rules.Rules(r.Context(), app)
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(rules, func(rule Rule) bool { return rule.ID == r.PathValue("id") })
+	if i < 0 {
+		return ErrNotFound
+	}
+	writeJSON(w, http.StatusOK, rules[i])
+	return nil
+}
+
+const maxActorLength = 200
+
+// decider tells who sent a decision. actor is what the client says about it.
+func decider(r *http.Request, actor string) (Decider, error) {
+	if len(actor) > maxActorLength || strings.ContainsFunc(actor, unicode.IsControl) {
+		return Decider{}, errorf(http.StatusBadRequest, "invalid_body", "actor can be at most %d bytes, without control characters", maxActorLength)
+	}
+	return Decider{Client: callerOf(r).name, Actor: actor}, nil
+}
+
+func (s *API) decideRule(action string, decide func(context.Context, string, string, int64, Decider) (Rule, error)) appHandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request, app string) error {
 		if _, err := parseQuery(r); err != nil {
 			return err
 		}
 		var body struct {
-			Version int64 `json:"version"`
+			Version int64  `json:"version"`
+			Actor   string `json:"actor"`
 		}
 		if err := decodeBody(r, &body); err != nil {
 			return err
@@ -316,9 +351,13 @@ func (s *API) decideRule(action string, decide func(context.Context, string, str
 		if body.Version < 1 {
 			return errorf(http.StatusBadRequest, "invalid_body", "version is required: the version of the rule you looked at")
 		}
+		by, err := decider(r, body.Actor)
+		if err != nil {
+			return err
+		}
 		id := r.PathValue("id")
-		rule, err := decide(changeContext(r), app, id, body.Version)
-		s.audit(r, action, app, id, err)
+		rule, err := decide(changeContext(r), app, id, body.Version, by)
+		s.audit(r, action, app, id, err, "claimed_actor", by.Actor)
 		if err != nil {
 			return err
 		}
@@ -329,13 +368,14 @@ func (s *API) decideRule(action string, decide func(context.Context, string, str
 
 // decideRules decides on several rules at once. Each one succeeds or fails on its
 // own, since a rule that has changed is no reason to look at the rest again.
-func (s *API) decideRules(action string, decide func(context.Context, string, []RuleChoice) ([]RuleOutcome, error)) appHandlerFunc {
+func (s *API) decideRules(action string, decide func(context.Context, string, []RuleChoice, Decider) ([]RuleOutcome, error)) appHandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request, app string) error {
 		if _, err := parseQuery(r); err != nil {
 			return err
 		}
 		var body struct {
 			Rules []RuleChoice `json:"rules"`
+			Actor string       `json:"actor"`
 		}
 		if err := decodeBody(r, &body); err != nil {
 			return err
@@ -350,9 +390,13 @@ func (s *API) decideRules(action string, decide func(context.Context, string, []
 			}
 			seen[c.ID] = true
 		}
-		outcomes, err := decide(changeContext(r), app, body.Rules)
+		by, err := decider(r, body.Actor)
 		if err != nil {
-			s.audit(r, action, app, "several", err)
+			return err
+		}
+		outcomes, err := decide(changeContext(r), app, body.Rules, by)
+		if err != nil {
+			s.audit(r, action, app, "several", err, "claimed_actor", by.Actor)
 			return err
 		}
 		type item struct {
@@ -363,7 +407,7 @@ func (s *API) decideRules(action string, decide func(context.Context, string, []
 		items := make([]item, len(outcomes))
 		for i, o := range outcomes {
 			items[i].ID = body.Rules[i].ID
-			s.audit(r, action, app, items[i].ID, o.Err)
+			s.audit(r, action, app, items[i].ID, o.Err, "claimed_actor", by.Actor)
 			if o.Err != nil {
 				e := toAPIError(o.Err).body()
 				items[i].Error = &e
@@ -431,6 +475,9 @@ func (s *API) deployed(w http.ResponseWriter, r *http.Request, app string) error
 	}
 	if err == nil {
 		err = s.deps.Deploys.AppUpdated(app)
+		if errors.Is(err, ErrNotScanned) && len(body.Endpoints) > 0 {
+			err = nil // the rules are paused, and there is no scan to start
+		}
 	}
 	s.audit(r, "app.deployed", app, strings.Join(body.Endpoints, ", "), err)
 	if err != nil {

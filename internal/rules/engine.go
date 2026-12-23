@@ -182,7 +182,7 @@ type Outcome struct {
 
 // decideAll applies a person's decision to each choice on its own, so that one
 // outdated rule does not stop the others. All of them take effect together.
-func (e *Engine) decideAll(app string, choices []Choice, fn func(*entry, time.Time) error) ([]Outcome, error) {
+func (e *Engine) decideAll(app string, choices []Choice, by Decider, fn func(*entry, time.Time) error) ([]Outcome, error) {
 	if _, err := e.Mode(app); err != nil {
 		return nil, err
 	}
@@ -200,6 +200,8 @@ func (e *Engine) decideAll(app string, choices []Choice, fn func(*entry, time.Ti
 				out[i].Err = err
 				continue
 			}
+			// The decision is the line that fn has just added.
+			r.History[len(r.History)-1].Decider = by
 			t.put(r)
 			out[i].Rule = r.snapshot()
 		}
@@ -211,14 +213,15 @@ func (e *Engine) decideAll(app string, choices []Choice, fn func(*entry, time.Ti
 	for _, o := range out {
 		if o.Err == nil {
 			last := o.Rule.History[len(o.Rule.History)-1]
-			e.log.Info("rule decision", "app", app, "rule", o.Rule.ID, "action", last.Action, "version", o.Rule.Version)
+			e.log.Info("rule decision", "app", app, "rule", o.Rule.ID, "action", last.Action, "version", o.Rule.Version,
+				"client", by.Client, "claimed_actor", by.Actor)
 		}
 	}
 	return out, nil
 }
 
-func (e *Engine) decide(app, id string, version int, fn func(*entry, time.Time) error) (Rule, error) {
-	out, err := e.decideAll(app, []Choice{{id, version}}, fn)
+func (e *Engine) decide(app, id string, version int, by Decider, fn func(*entry, time.Time) error) (Rule, error) {
+	out, err := e.decideAll(app, []Choice{{id, version}}, by, fn)
 	if err != nil {
 		return Rule{}, err
 	}
@@ -227,29 +230,29 @@ func (e *Engine) decide(app, id string, version int, fn func(*entry, time.Time) 
 
 // Approve enforces a proposal, applies the pending change of an enforced rule,
 // or puts a paused rule back into force.
-func (e *Engine) Approve(app, id string, version int) (Rule, error) {
-	return e.decide(app, id, version, (*entry).approve)
+func (e *Engine) Approve(app, id string, version int, by Decider) (Rule, error) {
+	return e.decide(app, id, version, by, (*entry).approve)
 }
 
 // ApproveAll is Approve for several rules.
-func (e *Engine) ApproveAll(app string, choices []Choice) ([]Outcome, error) {
-	return e.decideAll(app, choices, (*entry).approve)
+func (e *Engine) ApproveAll(app string, choices []Choice, by Decider) ([]Outcome, error) {
+	return e.decideAll(app, choices, by, (*entry).approve)
 }
 
 // Reject turns down a proposal, or the pending change of an enforced rule. The
 // rule itself then stays as it is.
-func (e *Engine) Reject(app, id string, version int) (Rule, error) {
-	return e.decide(app, id, version, (*entry).reject)
+func (e *Engine) Reject(app, id string, version int, by Decider) (Rule, error) {
+	return e.decide(app, id, version, by, (*entry).reject)
 }
 
 // RejectAll is Reject for several rules.
-func (e *Engine) RejectAll(app string, choices []Choice) ([]Outcome, error) {
-	return e.decideAll(app, choices, (*entry).reject)
+func (e *Engine) RejectAll(app string, choices []Choice, by Decider) ([]Outcome, error) {
+	return e.decideAll(app, choices, by, (*entry).reject)
 }
 
 // Retire stops enforcing a rule.
-func (e *Engine) Retire(app, id string, version int) (Rule, error) {
-	return e.decide(app, id, version, (*entry).retire)
+func (e *Engine) Retire(app, id string, version int, by Decider) (Rule, error) {
+	return e.decide(app, id, version, by, (*entry).retire)
 }
 
 func (r *entry) approve(now time.Time) error {

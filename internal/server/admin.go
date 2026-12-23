@@ -32,7 +32,7 @@ func (s *Server) buildAdmin(cfg *config.Config, rt *runtime) error {
 		Rules:          adminRules{rt},
 		Scanner:        adminScanner{rt, s.services.scanner},
 		Notifications:  adminRules{rt},
-		Deploys:        s.services.scanner,
+		Deploys:        adminScanner{rt, s.services.scanner},
 		Events:         s.services.events,
 		Blocks:         s.services.blocks,
 		TrustedProxies: cfg.TrustedNetworks(),

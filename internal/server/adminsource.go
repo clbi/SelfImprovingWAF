@@ -185,9 +185,19 @@ func (a adminScanner) Findings(_ context.Context, app string) ([]adminapi.Findin
 }
 
 func (a adminScanner) StartScan(ctx context.Context, app string) error {
-	err := a.manager.StartScan(ctx, app)
-	if errors.Is(err, scanner.ErrScanRunning) {
+	return scanError(a.manager.StartScan(ctx, app))
+}
+
+func (a adminScanner) AppUpdated(app string) error {
+	return scanError(a.manager.AppUpdated(app))
+}
+
+func scanError(err error) error {
+	switch {
+	case errors.Is(err, scanner.ErrScanRunning):
 		return adminapi.ErrScanRunning
+	case errors.Is(err, scanner.ErrNotScanned):
+		return adminapi.ErrNotScanned
 	}
 	return err
 }
@@ -219,35 +229,35 @@ func (a adminRules) Replay(ctx context.Context, app, id string) (adminapi.Replay
 	}, nil
 }
 
-func (a adminRules) Approve(_ context.Context, app, id string, version int64) (adminapi.Rule, error) {
-	r, err := a.rt.rules.Approve(app, id, int(version))
+func (a adminRules) Approve(_ context.Context, app, id string, version int64, by adminapi.Decider) (adminapi.Rule, error) {
+	r, err := a.rt.rules.Approve(app, id, int(version), rules.Decider(by))
 	return adminRule(r), adminError(err)
 }
 
-func (a adminRules) Reject(_ context.Context, app, id string, version int64) (adminapi.Rule, error) {
-	r, err := a.rt.rules.Reject(app, id, int(version))
+func (a adminRules) Reject(_ context.Context, app, id string, version int64, by adminapi.Decider) (adminapi.Rule, error) {
+	r, err := a.rt.rules.Reject(app, id, int(version), rules.Decider(by))
 	return adminRule(r), adminError(err)
 }
 
-func (a adminRules) Retire(_ context.Context, app, id string, version int64) (adminapi.Rule, error) {
-	r, err := a.rt.rules.Retire(app, id, int(version))
+func (a adminRules) Retire(_ context.Context, app, id string, version int64, by adminapi.Decider) (adminapi.Rule, error) {
+	r, err := a.rt.rules.Retire(app, id, int(version), rules.Decider(by))
 	return adminRule(r), adminError(err)
 }
 
-func (a adminRules) ApproveAll(_ context.Context, app string, choices []adminapi.RuleChoice) ([]adminapi.RuleOutcome, error) {
-	return decideAll(app, choices, a.rt.rules.ApproveAll)
+func (a adminRules) ApproveAll(_ context.Context, app string, choices []adminapi.RuleChoice, by adminapi.Decider) ([]adminapi.RuleOutcome, error) {
+	return decideAll(app, choices, by, a.rt.rules.ApproveAll)
 }
 
-func (a adminRules) RejectAll(_ context.Context, app string, choices []adminapi.RuleChoice) ([]adminapi.RuleOutcome, error) {
-	return decideAll(app, choices, a.rt.rules.RejectAll)
+func (a adminRules) RejectAll(_ context.Context, app string, choices []adminapi.RuleChoice, by adminapi.Decider) ([]adminapi.RuleOutcome, error) {
+	return decideAll(app, choices, by, a.rt.rules.RejectAll)
 }
 
-func decideAll(app string, choices []adminapi.RuleChoice, decide func(string, []rules.Choice) ([]rules.Outcome, error)) ([]adminapi.RuleOutcome, error) {
+func decideAll(app string, choices []adminapi.RuleChoice, by adminapi.Decider, decide func(string, []rules.Choice, rules.Decider) ([]rules.Outcome, error)) ([]adminapi.RuleOutcome, error) {
 	list := make([]rules.Choice, len(choices))
 	for i, c := range choices {
 		list[i] = rules.Choice{ID: c.ID, Version: int(c.Version)}
 	}
-	outcomes, err := decide(app, list)
+	outcomes, err := decide(app, list, rules.Decider(by))
 	if err != nil {
 		return nil, adminError(err)
 	}
@@ -292,6 +302,9 @@ func adminRule(r rules.Rule) adminapi.Rule {
 	if r.Kind == rules.KindAccess {
 		out.Evidence.Finding = shortID("f_", "GET "+r.Endpoint.Path)
 	}
+	if r.Field != nil {
+		out.Field = &adminapi.RuleField{In: r.Field.In, Name: r.Field.Name}
+	}
 	if r.Trial != nil {
 		out.Trial = &adminapi.Trial{Since: r.Trial.Since, Requests: r.Trial.Requests, WouldBlock: r.Trial.Hits, Undetermined: r.Trial.Undetermined}
 	}
@@ -303,7 +316,8 @@ func adminRule(r rules.Rule) adminapi.Rule {
 	}
 	for _, h := range r.History {
 		out.History = append(out.History, adminapi.RuleEvent{
-			Time: h.Time, Version: int64(h.Version), State: h.Action, Reason: "by " + h.By + ": " + h.Explanation,
+			Time: h.Time, Version: int64(h.Version), State: h.Action, By: h.By, Decider: adminapi.Decider(h.Decider),
+			Reason: "by " + h.By + ": " + h.Explanation,
 		})
 	}
 	return out

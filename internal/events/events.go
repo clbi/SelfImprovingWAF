@@ -83,6 +83,8 @@ type Event struct {
 	Action    string     `json:"action,omitempty"` // what happened to a rule, such as approved
 	Target    string     `json:"target,omitempty"` // such as the blocked network
 	By        string     `json:"by,omitempty"`
+	Client    string     `json:"client,omitempty"` // the admin API client that decided on a rule
+	Actor     string     `json:"actor,omitempty"`  // who decided according to that client, not verified
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 	Message   string     `json:"message,omitempty"`
 }
@@ -126,7 +128,7 @@ func (l *Log) Add(e Event) {
 		e.Severity = e.Type.severity()
 	}
 	for _, s := range []*string{&e.ID, &e.App, &e.Source, &e.ClientIP, &e.Method, &e.VHost, &e.URI, &e.UserAgent,
-		&e.RuleID, &e.Fields, &e.Action, &e.Target, &e.By, &e.Message} {
+		&e.RuleID, &e.Fields, &e.Action, &e.Target, &e.By, &e.Client, &e.Actor, &e.Message} {
 		// Copied, so that an event does not keep a whole request in memory.
 		*s = strings.Clone((*s)[:min(len(*s), maxText)])
 	}

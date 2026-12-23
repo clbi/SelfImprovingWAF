@@ -22,6 +22,9 @@ var (
 	ErrRuleState = errors.New("action not allowed in the rule's state")
 	// ErrScanRunning means that a scan of the app is already in progress.
 	ErrScanRunning = errors.New("scan already running")
+	// ErrNotScanned means that the configuration turns off scanning of the app,
+	// or that it cannot be scanned.
+	ErrNotScanned = errors.New("app is not scanned")
 )
 
 // Deps are the parts of the WAF that the API reads and controls. All of
@@ -77,13 +80,13 @@ type Examples interface {
 type Rules interface {
 	Rules(ctx context.Context, app string) ([]Rule, error)
 	Replay(ctx context.Context, app, id string) (ReplayReport, error)
-	Approve(ctx context.Context, app, id string, version int64) (Rule, error)
-	Reject(ctx context.Context, app, id string, version int64) (Rule, error)
-	Retire(ctx context.Context, app, id string, version int64) (Rule, error)
+	Approve(ctx context.Context, app, id string, version int64, by Decider) (Rule, error)
+	Reject(ctx context.Context, app, id string, version int64, by Decider) (Rule, error)
+	Retire(ctx context.Context, app, id string, version int64, by Decider) (Rule, error)
 	// ApproveAll and RejectAll decide on several rules. They return one outcome
 	// for each choice, in the same order. An error means that nothing changed.
-	ApproveAll(ctx context.Context, app string, choices []RuleChoice) ([]RuleOutcome, error)
-	RejectAll(ctx context.Context, app string, choices []RuleChoice) ([]RuleOutcome, error)
+	ApproveAll(ctx context.Context, app string, choices []RuleChoice, by Decider) ([]RuleOutcome, error)
+	RejectAll(ctx context.Context, app string, choices []RuleChoice, by Decider) ([]RuleOutcome, error)
 	// EndpointsChanged pauses the learned rules for endpoints that a deploy
 	// signal says have changed. It is not called for a signal without a list.
 	EndpointsChanged(ctx context.Context, app string, endpoints []string) error
@@ -96,9 +99,10 @@ type Scanner interface {
 	StartScan(ctx context.Context, app string) error
 }
 
-// Deploys receives deploy signals. *scanner.Manager implements it.
+// Deploys receives deploy signals.
 type Deploys interface {
-	// AppUpdated returns at once, and the app is then checked and scanned.
+	// AppUpdated returns at once, and the app is then checked and scanned. The
+	// error is ErrNotScanned if nothing scans the app.
 	AppUpdated(app string) error
 }
 
@@ -176,20 +180,27 @@ type ExampleField struct {
 
 // Rule is a learned rule or an access rule, enforced or not.
 type Rule struct {
-	ID          string   `json:"id"`
-	Version     int64    `json:"version"` // starts at 1
-	Kind        string   `json:"kind"`
-	State       string   `json:"state"`
-	Endpoint    string   `json:"endpoint,omitempty"`
-	Condition   string   `json:"condition"`
-	Explanation string   `json:"explanation"`
-	Evidence    Evidence `json:"evidence"`
+	ID          string     `json:"id"`
+	Version     int64      `json:"version"` // starts at 1
+	Kind        string     `json:"kind"`
+	State       string     `json:"state"`
+	Endpoint    string     `json:"endpoint,omitempty"`
+	Field       *RuleField `json:"field,omitempty"` // only for rules on one field
+	Condition   string     `json:"condition"`
+	Explanation string     `json:"explanation"`
+	Evidence    Evidence   `json:"evidence"`
 	// Trial is what the rule would have blocked while it was not enforced.
 	Trial *Trial `json:"trial,omitempty"`
 	// Pending is a change to an enforced or paused rule. Approve and Reject
 	// decide on the change when there is one.
 	Pending *PendingChange `json:"pending,omitempty"`
 	History []RuleEvent    `json:"history,omitempty"`
+}
+
+// RuleField names the field that a rule is about.
+type RuleField struct {
+	In   string `json:"in"`
+	Name string `json:"name"`
 }
 
 // RuleChoice is a rule and the version of it that a person has seen.
@@ -230,11 +241,21 @@ type Evidence struct {
 	Finding   string    `json:"finding,omitempty"`  // finding ID
 }
 
+// Decider tells who made a decision.
+type Decider struct {
+	// Client is the name of the client whose token was used.
+	Client string `json:"client,omitempty"`
+	// Actor is who decided according to the client. Nobody has verified it.
+	Actor string `json:"actor,omitempty"`
+}
+
 // RuleEvent is one step in a rule's history.
 type RuleEvent struct {
 	Time    time.Time `json:"time"`
 	Version int64     `json:"version"`
-	State   string    `json:"state"`
+	State   string    `json:"state"` // what happened, such as approved
+	By      string    `json:"by"`    // person or waf
+	Decider           // only if a person decided
 	Reason  string    `json:"reason,omitempty"`
 }
 

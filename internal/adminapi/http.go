@@ -51,6 +51,8 @@ func toAPIError(err error) *apiError {
 		return errorf(http.StatusConflict, "invalid_state", "the rule's state does not allow this action")
 	case errors.Is(err, ErrScanRunning):
 		return errorf(http.StatusConflict, "scan_running", "a scan of the app is already running")
+	case errors.Is(err, ErrNotScanned):
+		return errorf(http.StatusConflict, "not_scanned", "the WAF does not scan this app; a deploy signal must list the endpoints that changed")
 	case errors.Is(err, errConfigChanged):
 		return errorf(http.StatusPreconditionFailed, "config_changed", "the configuration has changed; read it again")
 	case errors.Is(err, errConfigReadOnly):
