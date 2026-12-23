@@ -6,6 +6,9 @@ log:
   level: info # debug, info, warn or error
   format: json # json or text
 
+# What the WAF needs to remember between restarts.
+data_dir: /data
+
 apps:
   - name: shop
     # "*.example.com" matches one label, such as www.example.com.
@@ -19,6 +22,11 @@ apps:
       health_check:
         path: /
         interval: 10s
+    # The scanner looks for pages such as /admin and notices when the app is
+    # updated. It is on by default, only reads, and never submits forms.
+    scan:
+      interval: 24h
+      exclude_paths: [/reports]
     compress: true
     redirects:
       - {from: /old/*, to: "/new/{rest}", status: 301}

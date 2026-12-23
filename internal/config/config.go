@@ -19,7 +19,10 @@ import (
 type Config struct {
 	Listen Listen `yaml:"listen"`
 	Log    Log    `yaml:"log"`
-	Apps   []App  `yaml:"apps"`
+	// DataDir holds everything the WAF needs to remember. It must survive
+	// restarts. The default is /data. Changing it needs a restart.
+	DataDir string `yaml:"data_dir"`
+	Apps    []App  `yaml:"apps"`
 }
 
 // Listen holds the addresses the WAF accepts traffic on.
@@ -57,6 +60,8 @@ type App struct {
 	Redirects []Redirect `yaml:"redirects"`
 	// Headers are changed on the way to the app and back.
 	Headers Headers `yaml:"headers"`
+	// Scan controls the scanner, which is on unless it is turned off.
+	Scan Scan `yaml:"scan"`
 }
 
 // Load reads and validates the file at path.
@@ -103,6 +108,9 @@ func (c *Config) normalize() {
 	}
 	if c.Log.Format == "" {
 		c.Log.Format = "json"
+	}
+	if c.DataDir == "" {
+		c.DataDir = "/data"
 	}
 	for _, app := range c.Apps {
 		for i, d := range app.Domains {

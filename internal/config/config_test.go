@@ -54,6 +54,8 @@ func TestParseRejects(t *testing.T) {
 		"static balancing": {"apps:\n  - {name: a, domains: [a.test], static: {root: /}, load_balancing: {policy: random}}", "load_balancing"},
 		"bad redirect":     {"apps:\n  - {name: a, domains: [a.test], upstreams: ['http://a'], redirects: [{from: old, to: /new}]}", "redirect"},
 		"bad header":       {"apps:\n  - {name: a, domains: [a.test], upstreams: ['http://a'], headers: {response: {set: {'a b': c}}}}", "header"},
+		"negative scan":    {"apps:\n  - {name: a, domains: [a.test], upstreams: ['http://a'], scan: {interval: -1s}}", "scan.interval"},
+		"bad scan path":    {"apps:\n  - {name: a, domains: [a.test], upstreams: ['http://a'], scan: {exclude_paths: [admin]}}", "scan.exclude_paths"},
 		"bad level":        {"log: {level: loud}\napps:\n" + ok, "log.level"},
 		"bad address":      {"listen: {http: '80'}\napps:\n" + ok, "listen.http"},
 	}
@@ -105,5 +107,26 @@ apps:
 	}
 	if !app.Compress {
 		t.Error("compression is off")
+	}
+}
+
+func TestScanIsOnlyForAppsThatCanBeScanned(t *testing.T) {
+	for settings, want := range map[string]bool{
+		"upstreams: ['http://a']":                         true,
+		"upstreams: ['http://a'], scan: {enabled: true}":  true,
+		"upstreams: ['http://a'], scan: {enabled: false}": false,
+		"static: {root: /}":                               false,
+	} {
+		cfg, err := Parse([]byte("apps:\n  - {name: a, domains: ['*.a.test', a.test], " + settings + "}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		target, ok := cfg.Apps[0].ScanTarget()
+		if ok != want {
+			t.Errorf("%s: scanned = %v, want %v", settings, ok, want)
+		}
+		if ok && (target.URL != "http://a" || target.Host != "a.test") {
+			t.Errorf("%s: target = %+v", settings, target)
+		}
 	}
 }

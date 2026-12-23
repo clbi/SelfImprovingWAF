@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"fmt"
@@ -21,18 +22,32 @@ import (
 
 func configFor(t *testing.T, addr, upstream string) *config.Config {
 	t.Helper()
-	return parse(t, addr, "upstreams: ['"+upstream+"']")
+	return parse(t, addr, "upstreams: ['"+upstream+"'], scan: {enabled: false}")
 }
 
 // parse returns a configuration with one app that has the given settings.
 func parse(t *testing.T, addr, settings string) *config.Config {
 	t.Helper()
 	cfg, err := config.Parse(fmt.Appendf(nil,
-		"listen: {http: '%s'}\napps:\n  - {name: a, domains: [a.test], %s}\n", addr, settings))
+		"listen: {http: '%s'}\ndata_dir: '%s'\napps:\n  - {name: a, domains: [a.test], %s}\n", addr, dataDir, settings))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return cfg
+}
+
+// dataDir is shared, because it cannot change while a server runs.
+var dataDir string
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "waf-server-test")
+	if err != nil {
+		panic(err)
+	}
+	dataDir = dir
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
 }
 
 func app(t *testing.T, h http.HandlerFunc) string {
@@ -175,7 +190,7 @@ func TestAppFeaturesWorkTogether(t *testing.T) {
 		io.WriteString(w, r.Header.Get("X-Added")+page)
 	})
 	addr := freeAddr(t)
-	start(t, parse(t, addr, "upstreams: ['"+backend+"'], compress: true, "+
+	start(t, parse(t, addr, "upstreams: ['"+backend+"'], scan: {enabled: false}, compress: true, "+
 		"redirects: [{from: /old, to: /new}], "+
 		"headers: {request: {set: {X-Added: yes-}}, response: {remove: [Server]}}"))
 
@@ -245,5 +260,40 @@ func TestRuntimeClosesAfterItsLastRequest(t *testing.T) {
 	rt.release()
 	if !closed {
 		t.Error("not closed after the last request")
+	}
+}
+
+func TestAppIsScannedWithItsPublicHost(t *testing.T) {
+	hosts := make(chan string, 1)
+	backend := app(t, func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case hosts <- r.Host:
+		default:
+		}
+	})
+	start(t, parse(t, freeAddr(t), "upstreams: ['"+backend+"'], scan: {request_interval: 1ms}"))
+	select {
+	case host := <-hosts:
+		if host != "a.test" {
+			t.Errorf("scanned with host %q", host)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("the app was never scanned")
+	}
+}
+
+func TestLiveLoggerFollowsReloads(t *testing.T) {
+	var out bytes.Buffer
+	s := New(&out)
+	log := s.liveLogger().With("part", "scanner")
+	use := func(level string) {
+		s.current.Store(&runtime{log: newLogger(config.Log{Level: level, Format: "json"}, &out)})
+	}
+	use("error")
+	log.Info("hidden")
+	use("info")
+	log.Info("shown")
+	if got := out.String(); strings.Contains(got, "hidden") || !strings.Contains(got, "shown") || !strings.Contains(got, `"part":"scanner"`) {
+		t.Errorf("log = %s", got)
 	}
 }

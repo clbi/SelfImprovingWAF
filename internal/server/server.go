@@ -31,6 +31,7 @@ type Server struct {
 	mu        sync.Mutex // guards the fields below, and serializes Apply
 	listeners map[string]*listener
 	closed    bool
+	services  *services // started by the first Apply
 }
 
 type listener struct {
@@ -56,6 +57,12 @@ func (s *Server) Apply(cfg *config.Config) error {
 	if err != nil {
 		return err
 	}
+	if s.services == nil {
+		s.services = newServices(cfg.DataDir, s.liveLogger())
+	} else if s.services.dataDir != cfg.DataDir {
+		next.retire()
+		return errors.New("data_dir cannot be changed without a restart")
+	}
 	addr := cfg.Listen.HTTP
 	var opened net.Listener
 	if s.listeners[addr] == nil {
@@ -65,6 +72,13 @@ func (s *Server) Apply(cfg *config.Config) error {
 			return fmt.Errorf("listen on %s: %w", addr, err)
 		}
 		opened = ln
+	}
+	if err := s.services.apply(cfg); err != nil {
+		next.retire()
+		if opened != nil {
+			opened.Close()
+		}
+		return err
 	}
 
 	// Nothing can fail from here on.
@@ -99,6 +113,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.closed = true
+	if s.services != nil {
+		s.services.close()
+	}
 	var errs []error
 	for _, l := range s.listeners {
 		if err := l.http.Shutdown(ctx); err != nil {
@@ -147,15 +164,4 @@ func retire(l *listener, log *slog.Logger) {
 		log.Warn("cut off requests on a removed address", "address", l.addr.String(), "error", err)
 		l.http.Close()
 	}
-}
-
-func newLogger(cfg config.Log, w io.Writer) *slog.Logger {
-	var level slog.Level
-	// The level was validated when the configuration was read.
-	_ = level.UnmarshalText([]byte(cfg.Level))
-	opts := &slog.HandlerOptions{Level: level}
-	if cfg.Format == "text" {
-		return slog.New(slog.NewTextHandler(w, opts))
-	}
-	return slog.New(slog.NewJSONHandler(w, opts))
 }
