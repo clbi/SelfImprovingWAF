@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"path/filepath"
 	"slices"
@@ -93,7 +94,7 @@ func build(cfg *config.Config, log *slog.Logger, previous *runtime, svc *service
 	byDomain := map[string]http.Handler{}
 	var errs []error
 	for _, app := range cfg.Apps {
-		handler, err := rt.buildApp(app, log.With("app", app.Name), svc)
+		handler, err := rt.buildApp(app, log.With("app", app.Name), svc, cfg.TrustedNetworks())
 		if err != nil {
 			errs = append(errs, fmt.Errorf("app %s: %w", app.Name, err))
 			continue
@@ -153,7 +154,7 @@ func (rt *runtime) buildTLS(cfg *config.Config, previous *runtime) error {
 	return nil
 }
 
-func (rt *runtime) buildApp(app config.App, log *slog.Logger, svc *services) (http.Handler, error) {
+func (rt *runtime) buildApp(app config.App, log *slog.Logger, svc *services, trusted []netip.Prefix) (http.Handler, error) {
 	redirects, err := web.NewRedirects(app.RedirectRules())
 	if err != nil {
 		return nil, err
@@ -203,7 +204,8 @@ func (rt *runtime) buildApp(app config.App, log *slog.Logger, svc *services) (ht
 		}
 		handler = compress.Wrap(handler)
 	}
-	return proxy.AccessLog(log, proxy.Clean(headers.Wrap(redirects.Wrap(handler)))), nil
+	handler = svc.blocks.Middleware(trusted, log, proxy.Clean(headers.Wrap(redirects.Wrap(handler))))
+	return proxy.AccessLog(log, handler), nil
 }
 
 // hasPath reports whether an upstream is more than a scheme and a host.

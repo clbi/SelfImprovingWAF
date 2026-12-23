@@ -8,6 +8,7 @@ import (
 
 	"github.com/clbi/SelfImprovingWAF/internal/adminapi"
 	"github.com/clbi/SelfImprovingWAF/internal/appmap"
+	"github.com/clbi/SelfImprovingWAF/internal/blocklist"
 	"github.com/clbi/SelfImprovingWAF/internal/config"
 	"github.com/clbi/SelfImprovingWAF/internal/rules"
 	"github.com/clbi/SelfImprovingWAF/internal/scanner"
@@ -21,12 +22,17 @@ type services struct {
 	scanner *scanner.Manager
 	rules   *rules.Store
 	events  *adminapi.EventLog
+	blocks  *blocklist.List
 }
 
 // newServices starts the services. What the scanner finds goes to the runtime
 // that current returns at the time.
 func newServices(dataDir string, log *slog.Logger, current func() *runtime) (*services, error) {
 	store, err := rules.OpenStore(filepath.Join(dataDir, "rules"))
+	if err != nil {
+		return nil, err
+	}
+	blocks, err := blocklist.Open(filepath.Join(dataDir, "blocks"))
 	if err != nil {
 		return nil, err
 	}
@@ -41,6 +47,7 @@ func newServices(dataDir string, log *slog.Logger, current func() *runtime) (*se
 		log:     log,
 		rules:   store,
 		events:  adminapi.NewEventLog(),
+		blocks:  blocks,
 		scanner: scanner.NewManager(sink, scanner.FileStore{Dir: dir}, log),
 	}, nil
 }
