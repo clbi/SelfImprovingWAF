@@ -12,7 +12,7 @@ import (
 func TestTrustedProxies(t *testing.T) {
 	const domain, authority = "a.example.com", "https://127.0.0.1:1/directory"
 	backend := app(t, func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, r.Header.Get("X-Forwarded-For"), " ", r.Header.Get("X-Forwarded-Proto"))
+		fmt.Fprint(w, r.Header.Get("X-Forwarded-For"), " ", r.Header.Get("X-Forwarded-Proto"), " ", r.Header.Get("X-Real-IP"))
 	})
 	dir := t.TempDir()
 	storeCertificate(t, dir, domain, authority)
@@ -33,6 +33,7 @@ func TestTrustedProxies(t *testing.T) {
 		req.Host = host
 		req.Header.Set("X-Forwarded-For", "6.6.6.6, 81.2.3.4")
 		req.Header.Set("X-Forwarded-Proto", proto)
+		req.Header.Set("X-Real-IP", "6.6.6.6")
 		resp, err := client.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -43,7 +44,7 @@ func TestTrustedProxies(t *testing.T) {
 	}
 
 	s := start(t, settings(""))
-	if _, body := ask("a.test", "https"); body != "127.0.0.1 http" {
+	if _, body := ask("a.test", "https"); body != "127.0.0.1 http 127.0.0.1" {
 		t.Errorf("an unlisted proxy was believed: the app saw %q", body)
 	}
 	if status, _ := ask(domain, "https"); status != http.StatusPermanentRedirect {
@@ -53,10 +54,10 @@ func TestTrustedProxies(t *testing.T) {
 	if err := s.apply(settings("127.0.0.0/8")); err != nil {
 		t.Fatal(err)
 	}
-	if _, body := ask("a.test", "http"); body != "81.2.3.4 http" {
+	if _, body := ask("a.test", "http"); body != "81.2.3.4 http 81.2.3.4" {
 		t.Errorf("the app saw %q", body)
 	}
-	if status, body := ask(domain, "https"); status != http.StatusOK || body != "81.2.3.4 https" {
+	if status, body := ask(domain, "https"); status != http.StatusOK || body != "81.2.3.4 https 81.2.3.4" {
 		t.Errorf("a visitor on HTTPS got %d %q", status, body)
 	}
 	if status, _ := ask(domain, "http"); status != http.StatusPermanentRedirect {
