@@ -107,8 +107,8 @@ func build(cfg *config.Config, log *slog.Logger, previous *runtime, svc *service
 		rt.retire()
 		return nil, errors.Join(errs...)
 	}
-	router := proxy.NewRouter(byDomain)
-	var plain http.Handler = router
+	router := proxy.VisitorHeaders(proxy.NewRouter(byDomain))
+	plain := router
 	if rt.tls != nil {
 		redirect := rt.tls.HTTPHandler(router)
 		plain = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
