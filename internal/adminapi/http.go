@@ -42,7 +42,7 @@ func toAPIError(err error) *apiError {
 	case errors.As(err, &invalid):
 		return errorf(http.StatusUnprocessableEntity, "invalid_config", "%v", invalid)
 	case errors.Is(err, blocklist.ErrFull):
-		return errorf(http.StatusConflict, "too_many_blocks", "%d addresses are already blocked; remove some first", blocklist.MaxBlocks)
+		return errorf(http.StatusConflict, "too_many_blocks", "%d blocks are already in force; remove some first", blocklist.MaxBlocks)
 	case errors.Is(err, ErrNotFound), errors.Is(err, blocklist.ErrNotFound):
 		return errorf(http.StatusNotFound, "not_found", "not found")
 	case errors.Is(err, ErrRuleChanged):

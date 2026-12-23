@@ -72,12 +72,19 @@ apps:
 	if got := block("127.0.0.1"); got != http.StatusConflict {
 		t.Errorf("blocking the proxy gave %d", got)
 	}
+	if resp, err := http.Post("http://"+admin+"/v1/blocks", "application/json", strings.NewReader(`{"path_prefix":"/.env"}`)); err != nil || resp.StatusCode != 201 {
+		t.Fatalf("blocking a path gave %v, %v", resp, err)
+	}
 	check := func(when string) {
 		t.Helper()
 		for visitor, want := range map[string]int{"203.0.113.7": 403, "203.0.113.8": 200, "203.0.113.7, 203.0.113.8": 200, "": 200} {
 			if got := visit(visitor); got != want {
 				t.Errorf("%s, visitor %q got %d, want %d", when, visitor, got, want)
 			}
+		}
+		// As sent, since a client would clean the path.
+		if code, body := exchange(t, plain, "GET /x%2f../%2eEnv HTTP/1.1\r\nHost: a.test\r\nConnection: close\r\n\r\n"); code != 403 || !strings.Contains(body, "Reference: b_") {
+			t.Errorf("%s, a blocked path gave %d %s", when, code, body)
 		}
 	}
 	check("at first")

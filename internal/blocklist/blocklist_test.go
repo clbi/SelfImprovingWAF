@@ -35,11 +35,15 @@ func add(t *testing.T, l *List, network string, expires time.Time) Block {
 }
 
 func status(l *List, remote string, never ...netip.Prefix) int {
+	return visit(l, "shop", "/", remote, never...)
+}
+
+func visit(l *List, app, path, remote string, never ...netip.Prefix) int {
 	ok := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
-	r := httptest.NewRequest("GET", "/", nil)
+	r := httptest.NewRequest("GET", path, nil)
 	r.RemoteAddr = remote
 	w := httptest.NewRecorder()
-	l.Middleware(never, slog.New(slog.DiscardHandler), ok).ServeHTTP(w, r)
+	l.Middleware(app, never, slog.New(slog.DiscardHandler), ok).ServeHTTP(w, r)
 	return w.Code
 }
 

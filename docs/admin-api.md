@@ -68,7 +68,7 @@ A system that monitors or controls the WAF, such as a security operations center
 | Access | Allows |
 | --- | --- |
 | `read` (default) | Everything that changes nothing, except reading the configuration. This includes examples, which hold real values from traffic |
-| `operate` | Also block addresses, approve, reject and retire rules, start scans and send deploy signals |
+| `operate` | Also block addresses and paths, approve, reject and retire rules, start scans and send deploy signals |
 | `full` | Also read and replace the configuration, and delete examples. `admin.token` has this access |
 
 The log names the client in every change it makes. `waf api` uses `admin.token`, or else the client with the most access.
@@ -86,7 +86,7 @@ The log names the client in every change it makes. `waf api` uses `admin.token`,
 
 The WAF can also [send events as syslog](events.md#send-as-syslog).
 
-### Block an address
+### Block an address or a path
 
 ```sh
 curl --cacert admin-cert.pem -H "Authorization: Bearer $(cat soc-token)" -H 'Content-Type: application/json' \
@@ -100,6 +100,19 @@ curl --cacert admin-cert.pem -H "Authorization: Bearer $(cat soc-token)" -H 'Con
 - Blocking the same address again replaces the reason and the end, and answers `200` instead of `201`.
 - Behind another proxy, set `trusted_proxies` in the configuration first. The WAF then blocks the visitor, not the proxy. A trusted proxy cannot be blocked.
 - `refused` counts the requests that each block has stopped since the WAF started. They are not events, so that a flood from a blocked address does not push out other events.
+
+To block everything that starts with a path instead, send this to the same address:
+
+```json
+{"path_prefix": "/.env", "app": "shop", "reason": "scanning"}
+```
+
+- With `app`, the block applies to that app only. Without it, it applies to all apps, also those added later. Expiry, removal and `refused` work as for addresses.
+- `/.env` also blocks `/.env.local`, and `/admin` also blocks `/administration`. End with a slash, as in `/admin/`, to block only what is below. Then `/admin` itself is not blocked.
+- Case does not matter. Other ways to write the path are blocked too, such as `/%2eenv`, `//.env` and `/x/../.env`. If a path is so entangled that nobody can tell where it leads, it is refused in apps that have a blocked path. So is a path over 8 kB.
+- Write the prefix decoded. It cannot contain `%`, `?`, `#`, `;` or `\`, or have empty segments, `.` or `..`.
+- A prefix needs at least 3 characters besides `/`. If the [map](#map) shows that visitors use an address below the prefix, the answer is `409` with the code `path_in_use`. Send `"force": true` to block it anyway. The WAF cannot warn about what it has not learned yet.
+- The scanner is not affected, since it does not go through the WAF.
 
 ## Common behaviour
 
@@ -130,8 +143,8 @@ curl --cacert admin-cert.pem -H "Authorization: Bearer $(cat soc-token)" -H 'Con
 | `POST /v1/apps/{app}/scan` | | `202` when the scan has started |
 | `POST /v1/apps/{app}/deployed` | Optional `{"endpoints": ["GET /orders/{id}"]}` | `202` when the signal is received |
 | `GET /v1/events` | `app` | List of [events](#follow-events), oldest first |
-| `GET /v1/blocks` | | List of [blocked addresses](#block-an-address), newest first |
-| `POST /v1/blocks` | `{"address": "203.0.113.7"}`, optionally `expires_at` and `reason` | The block |
+| `GET /v1/blocks` | | List of [blocks](#block-an-address-or-a-path), newest first |
+| `POST /v1/blocks` | `{"address": "203.0.113.7"}` or `{"path_prefix": "/.env"}`, optionally `expires_at` and `reason`. With `path_prefix` also `app` and `force` | The block |
 | `DELETE /v1/blocks/{id}` | | The block that was removed |
 | `GET /v1/notifications` | | List of things to look at in all apps, newest first |
 | `GET /v1/config` | | The configuration file as YAML, with an `ETag` |
@@ -312,7 +325,8 @@ In `history`, `state` is what happened:
 | 409 | `rule_changed` | The rule is no longer at the given version |
 | 409 | `invalid_state` | The rule's state does not allow the action |
 | 409 | `trusted_proxy` | The address is, or includes, one of the `trusted_proxies` |
-| 409 | `too_many_blocks` | 10,000 addresses are already blocked |
+| 409 | `path_in_use` | Visitors use an address that the block would stop. See [Block an address or a path](#block-an-address-or-a-path) |
+| 409 | `too_many_blocks` | 10,000 blocks are already in force |
 | 409 | `scan_running` | The app is already being scanned |
 | 409 | `not_scanned` | The WAF does not scan this app, because `scan.enabled` is false, it only has static files, or its upstream has a path |
 | 409 | `config_read_only` | The configuration file or its folder cannot be written, for example because it is mounted read-only |

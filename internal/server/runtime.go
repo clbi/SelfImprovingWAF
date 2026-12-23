@@ -215,7 +215,7 @@ func (rt *runtime) buildApp(app config.App, log *slog.Logger, svc *services, tru
 		}
 		handler = compress.Wrap(handler)
 	}
-	handler = svc.blocks.Middleware(trusted, log, proxy.Clean(headers.Wrap(redirects.Wrap(handler))))
+	handler = svc.blocks.Middleware(app.Name, trusted, log, proxy.Clean(headers.Wrap(redirects.Wrap(handler))))
 	if networks := app.ConnectNetworks(); len(networks) > 0 {
 		handler = proxy.OnlyFrom(networks, handler)
 	}
