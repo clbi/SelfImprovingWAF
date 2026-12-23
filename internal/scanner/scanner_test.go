@@ -506,6 +506,71 @@ func TestDeploySignalSurvivesReload(t *testing.T) {
 	})
 }
 
+func TestStartScan(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, store := shop(), &memStore{}
+		m, rec := running(t, a, store)
+		if err := m.StartScan(t.Context(), "other"); err == nil {
+			t.Error("an unknown app was accepted")
+		}
+		a.set("/admin", "new")
+		ctx, cancel := context.WithCancel(t.Context())
+		if err := m.StartScan(ctx, "shop"); err != nil {
+			t.Fatal(err)
+		}
+		cancel() // the request that asked for the scan has been answered
+		time.Sleep(10 * time.Second)
+		if err := m.StartScan(t.Context(), "shop"); !errors.Is(err, ErrScanRunning) {
+			t.Errorf("a second scan gave %v", err)
+		}
+		time.Sleep(3 * time.Minute) // sooner than the next check
+		if !rec.found("GET /admin") {
+			t.Error("the requested scan did not run")
+		}
+		if u := rec.take(); len(u) > 0 {
+			t.Errorf("a requested scan was reported as an update: %+v", u)
+		}
+
+		// A scan that cannot run now runs when the application is back.
+		a.setDown(true)
+		a.set("/dashboard", "new")
+		if err := m.StartScan(t.Context(), "shop"); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Minute)
+		a.setDown(false)
+		time.Sleep(10 * time.Minute)
+		if !rec.found("GET /dashboard") {
+			t.Error("the requested scan was given up")
+		}
+
+		// A request just before a reload is not forgotten.
+		a.set("/panel", "new")
+		if err := m.StartScan(t.Context(), "shop"); err != nil {
+			t.Fatal(err)
+		}
+		m.Close()
+		reload := a.count()
+		m, rec = running(t, a, store)
+		defer m.Close()
+		if !rec.found("GET /panel") {
+			t.Error("the requested scan was forgotten")
+		}
+
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		for i, r := range a.requests {
+			if r.Method != "GET" && r.Method != "HEAD" {
+				t.Errorf("sent %s", r.Method)
+			}
+			// The new Manager after the reload starts its own pace.
+			if i > 0 && i != reload && a.times[i].Sub(a.times[i-1]) < 500*time.Millisecond {
+				t.Errorf("requests %d and %d came too close", i-1, i)
+			}
+		}
+	})
+}
+
 func TestSetTargets(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a, b := shop(), shop()
