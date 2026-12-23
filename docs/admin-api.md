@@ -116,7 +116,7 @@ curl --cacert admin-cert.pem -H "Authorization: Bearer $(cat soc-token)" -H 'Con
 | `GET /v1/status` | | Version, uptime, and the apps with their approval mode |
 | `GET /v1/apps/{app}/map` | | The map as JSON, or as Markdown with `Accept: text/markdown` |
 | `GET /v1/apps/{app}/map/changes` | `since`, a time | List of changes to the map, oldest first |
-| `GET /v1/apps/{app}/examples` | `endpoint` | List of examples, newest first. Masked fields have `"masked": true` and no value |
+| `GET /v1/apps/{app}/examples` | `endpoint` | List of examples, newest first. Masked fields have `"masked": true` and no value. Names that few visitors have used are shown as `{unconfirmed}` |
 | `DELETE /v1/apps/{app}/examples` | `endpoint` | `{"deleted": 12}`. **Without `endpoint`, all of the app's examples are deleted** |
 | `GET /v1/apps/{app}/rules` | `state`: `proposed`, `active`, `paused`, `rejected` or `retired` | List of rules with explanation, evidence and history |
 | `POST /v1/apps/{app}/rules/{id}/replay` | | Replay report. Changes nothing |
@@ -138,7 +138,7 @@ curl --cacert admin-cert.pem -H "Authorization: Bearer $(cat soc-token)" -H 'Con
 
 `version` is the version of the rule you looked at. If the rule has changed since, the answer is `409` with the code `rule_changed`, and nothing happens. Read the rule again before deciding.
 
-A rule in force can have a `pending` change, because the app is used in a new way. Then `approve` and `reject` are about that change, and `loosens` says whether it lets more requests through. `trial` counts what a rule would have blocked while it was not enforced.
+A rule in force can have a `pending` change, because the app is used in a new way. Then `approve` and `reject` are about that change, and `loosens` says whether it lets more requests through. `trial` counts what a rule would have blocked while it was not enforced. Requests under `undetermined` could not be read in full, and are blocked too once the rule is in force.
 
 ### Deploy signal
 

@@ -127,6 +127,13 @@ func (hs *Headers) Wrap(next http.Handler) http.Handler {
 		if !hs.request.empty() {
 			r2 := *r
 			r2.Header = r.Header.Clone()
+			for name := range r2.Header {
+				// Some apps cannot tell X_Name from X-Name, so a visitor could
+				// otherwise add to a header that is set here.
+				if key := textproto.CanonicalMIMEHeaderKey(strings.ReplaceAll(name, "_", "-")); key != name && hs.request.Set[key] != "" {
+					delete(r2.Header, name)
+				}
+			}
 			hs.request.apply(r2.Header)
 			r = &r2
 		}

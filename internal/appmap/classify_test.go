@@ -4,7 +4,8 @@ import "testing"
 
 func TestSensitiveName(t *testing.T) {
 	for _, n := range []string{"password", "newPassword", "user.first_name", "firstName", "lösenord",
-		"kundEpost", "personnummer", "csrf_token", "X-Api-Key", "accesstoken", "shipping.zip", "comment", "lat"} {
+		"kundEpost", "personnummer", "csrf_token", "X-Api-Key", "accesstoken", "shipping.zip", "comment", "lat",
+		"userpwd", "passcode", "pinkod", "cardnumber", "kortnummer", "licensekey", "dateofbirth"} {
 		if !sensitiveName(n) {
 			t.Errorf("%q should be sensitive", n)
 		}
@@ -17,7 +18,7 @@ func TestSensitiveName(t *testing.T) {
 }
 
 func TestSensitiveValue(t *testing.T) {
-	for _, v := range []string{"mejla anna@example.com nu", "070-123 45 67", "+46701234567", "811218-9876",
+	for _, v := range []string{"mejla anna@example.com nu", "070-123 45 67", "+46701234567", "811218-9876", "811218 9876",
 		"198112189876", "4111 1111 1111 1111", "192.168.1.20", "9f86d081884c7d659a2feaa0c55ad015",
 		"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.dozjgNryP4J3jVmNHl0w5N"} {
 		if !sensitiveValue(v) {

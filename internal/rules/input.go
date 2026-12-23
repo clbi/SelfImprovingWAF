@@ -49,6 +49,13 @@ type Request struct {
 	// Path holds the normalised, decoded path split on "/", without the
 	// leading slash: "/a/b" is [a b], "/a/" is [a ""] and "/" is [""].
 	Path []Value
+	// Loose is the path as a forgiving server would read it, without empty
+	// segments, parameters after ";" and repeated encoding. It is nil when that
+	// makes no difference.
+	Loose []Value
+	// Ambiguous is set when servers disagree on which address the path leads
+	// to, as with an encoded slash.
+	Ambiguous bool
 	// Fields holds query, body, header and cookie fields. Path parameters are
 	// taken from Path.
 	Fields []FieldValue
@@ -57,6 +64,18 @@ type Request struct {
 	Incomplete bool
 	// Client is the address of the client. It may be unset for examples.
 	Client netip.Addr
+
+	anyCase bool // compare paths without regard to case
+}
+
+// loose is the request as a forgiving server would read it.
+func (r *Request) loose() *Request {
+	c := *r
+	c.anyCase = true
+	if r.Loose != nil {
+		c.Path = r.Loose
+	}
+	return &c
 }
 
 // Parser gives the normalised view of a live request. It must be the parser
@@ -64,9 +83,9 @@ type Request struct {
 // slip past rules.
 //
 // Parse must leave the request body readable from the start. Trouble with the
-// body is reported through Request.Incomplete. An error means that the method
-// or path could not be interpreted, and blocks the request if the app has
-// access rules. Client is filled in by the engine.
+// body is reported through Request.Incomplete. An error means that the request
+// could not be interpreted at all. An error or an ambiguous path blocks the
+// request if the app has access rules. Client is filled in by the engine.
 type Parser interface {
 	Parse(app string, r *http.Request) (Request, error)
 }

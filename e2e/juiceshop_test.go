@@ -40,7 +40,8 @@ var juiceShop = app{
 			Status:      http.StatusCreated,
 		},
 	},
-	Reject: []string{`"captcha"`}, // the answer to a random sum
+	Secrets: []string{"Hemligt-", "eyJ0eXAi", "Svensson"},
+	Reject:  []string{`"captcha"`}, // the answer to a random sum
 	Misuses: []misuse{
 		{
 			Name: "sign up as an administrator", Kind: "unknown_field", Endpoint: "POST /api/Users",

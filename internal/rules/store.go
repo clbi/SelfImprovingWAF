@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -58,9 +59,25 @@ func (e *entry) snapshot() Rule {
 type counter struct {
 	requests, hits, undetermined atomic.Int64
 	lastHit, lastUndetermined    atomic.Int64 // Unix nanoseconds
+
+	mu      sync.Mutex
+	against []objection // the latest from each source, newest first
 }
 
-func (c *counter) count(v Verdict, now time.Time) {
+type objection struct {
+	source netip.Prefix
+	at     time.Time
+}
+
+func (c *counter) count(v Verdict, now time.Time, client netip.Addr) {
+	if v == Violates || v == Undetermined {
+		source := network(client)
+		c.mu.Lock()
+		c.against = slices.DeleteFunc(c.against, func(o objection) bool { return o.source == source })
+		c.against = slices.Insert(c.against, 0, objection{source, now})
+		c.against = c.against[:min(len(c.against), maxObjectors)]
+		c.mu.Unlock()
+	}
 	switch v {
 	case Violates:
 		c.hits.Add(1)
@@ -70,6 +87,20 @@ func (c *counter) count(v Verdict, now time.Time) {
 		c.lastUndetermined.Store(now.UnixNano())
 	}
 	c.requests.Add(1)
+}
+
+// network is what counts as one independent source, as in the map.
+func network(addr netip.Addr) netip.Prefix {
+	addr = addr.Unmap().WithZone("")
+	bits := addr.BitLen()
+	if !addr.IsPrivate() && !addr.IsLoopback() && !addr.IsLinkLocalUnicast() {
+		bits = 24
+		if addr.Is6() {
+			bits = 48
+		}
+	}
+	p, _ := addr.Prefix(bits) // an address that is not known gives no prefix
+	return p
 }
 
 func (c *counter) addTo(t *Trial) *Trial {
@@ -85,6 +116,16 @@ func (c *counter) addTo(t *Trial) *Trial {
 	}
 	if n := c.lastUndetermined.Load(); n != 0 {
 		sum.LastUndetermined = time.Unix(0, n).UTC()
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.against) > 0 {
+		sum.Against = slices.Clone(t.Against)
+		for _, o := range c.against {
+			sum.Against = append(sum.Against, o.at)
+		}
+		slices.SortFunc(sum.Against, func(a, b time.Time) int { return b.Compare(a) })
+		sum.Against = sum.Against[:min(len(sum.Against), maxObjectors)]
 	}
 	return &sum
 }

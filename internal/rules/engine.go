@@ -365,7 +365,7 @@ func affects(r *Rule, changed []Endpoint) bool {
 		}
 		sameMethod := m.method == "" || c.Method == "" || c.Method == m.method ||
 			(c.Method == http.MethodHead && m.method == http.MethodGet)
-		return sameMethod && m.scope(path) == yes
+		return sameMethod && m.scope(path, false) == yes
 	})
 }
 
@@ -539,7 +539,7 @@ func ready(r *Rule, cfg AppConfig, now time.Time) bool {
 	ev := r.Evidence
 	return !ev.Since.IsZero() && !ev.Since.Before(r.UpdatedAt) &&
 		now.Sub(ev.Since) >= cfg.MinObserved && ev.Sources >= cfg.MinSources &&
-		trial != nil && trial.quietSince(now.Add(-cfg.ShadowQuiet))
+		trial != nil && trial.quietSince(now.Add(-cfg.ShadowQuiet), cfg.objectors())
 }
 
 func (e *Engine) activateReady(ctx context.Context, app string, cfg AppConfig) error {
@@ -564,8 +564,8 @@ func (e *Engine) activateReady(ctx context.Context, app string, cfg AppConfig) e
 	var activated []string
 	err = e.update(func(t *tx) error {
 		for i, report := range reports {
-			// A replay of nothing proves nothing.
-			if report.Evaluated == 0 || report.WouldBlock > 0 || report.Undetermined > 0 {
+			// A replay that allowed nothing proves nothing.
+			if report.Evaluated == report.WouldBlock || report.against >= cfg.objectors() {
 				continue
 			}
 			r, err := t.get(app, waiting[i].ID)

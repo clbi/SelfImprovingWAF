@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -51,7 +52,7 @@ var attackRE = regexp.MustCompile(`(?i)` + strings.Join([]string{
 
 func looksLikeAttack(req *Request) bool {
 	return slices.ContainsFunc(req.Segments, attackRE.MatchString) ||
-		slices.ContainsFunc(req.Inputs, func(in Input) bool { return attackRE.MatchString(in.Value) })
+		slices.ContainsFunc(req.Inputs, func(in Input) bool { return attackRE.MatchString(in.Value) || attackRE.MatchString(in.Name) })
 }
 
 func knownMethod(m string) bool {
@@ -458,7 +459,7 @@ func (c *core) foldNames(e *Endpoint) bool {
 				group = append(group, o)
 			}
 		}
-		if len(group) <= maxSiblings {
+		if c.independent(group) <= maxSiblings {
 			continue
 		}
 		tmpl := slices.Clone(segs)
@@ -475,6 +476,30 @@ func (c *core) foldNames(e *Endpoint) bool {
 		return true
 	}
 	return false
+}
+
+// independent counts endpoints without the ones that a few visitors alone could
+// have made up. Otherwise someone who asks for enough addresses of their own, in
+// an app that answers them all, could fold real pages into a {name}.
+func (c *core) independent(group []*Endpoint) int {
+	bySource := map[uint64]int{}
+	for _, e := range group {
+		if e.Seen.Confirmed {
+			continue
+		}
+		for _, source := range e.Seen.Hashes {
+			bySource[source]++
+		}
+	}
+	busiest := slices.SortedFunc(maps.Keys(bySource), func(a, b uint64) int { return bySource[b] - bySource[a] })
+	few := busiest[:min(len(busiest), c.cfg.MinSources-1)]
+	n := 0
+	for _, e := range group {
+		if e.Seen.Confirmed || slices.ContainsFunc(e.Seen.Hashes, func(source uint64) bool { return !slices.Contains(few, source) }) {
+			n++
+		}
+	}
+	return n
 }
 
 func (c *core) hasOtherMethods(e *Endpoint) bool {

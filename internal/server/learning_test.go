@@ -179,6 +179,14 @@ apps:
 		{"GET", "/admin", "", 403},
 		{"GET", "/Admin/", "", 403},
 		{"GET", "/x/..%2fadmin", "", 403},
+		{"GET", "/x/..;/admin", "", 403},
+		{"GET", "/%2561dmin", "", 403},
+		{"GET", "/admin.json", "", 403},
+		{"GET", "/admin%20", "", 403},
+		// A body that is too large to read must not hide a field.
+		{"POST", "/orders", `{"product": 1, "quantity": 1, "isAdmin": true, "quantity": ` + strings.Repeat(" ", 70_000) + `1}`, 403},
+		{"POST", "/orders", `{"product": 1, "quantity": 1, "isAdmin"`, 400}, // by the core rules
+		{"POST", "/Orders/", `{"product": 1, "quantity": 1, "isAdmin": true}`, 403},
 	} {
 		if code := send(visitor(1), tt.method, tt.path, tt.body); code != tt.want {
 			t.Errorf("%s %s %s gave %d, want %d", tt.method, tt.path, tt.body, code, tt.want)
@@ -308,11 +316,11 @@ func TestRequestsForRules(t *testing.T) {
 		t.Errorf("the root gave %+v, %v", req, err)
 	}
 	for _, path := range []string{"/a/%2e%2e/admin", "/a%2fadmin", `/a%5cadmin`, "/a%00"} {
-		if _, err := parse(path); err == nil {
-			t.Errorf("%s was not refused", path)
+		if req, err := parse(path); err != nil || !req.Ambiguous {
+			t.Errorf("%s gave %+v, %v", path, req, err)
 		}
 	}
-	if req, err := parse("//admin;x=1"); err != nil || !req.Incomplete {
+	if req, err := parse("//admin;x=1"); err != nil || req.Ambiguous || len(req.Loose) != 1 {
 		t.Errorf("an odd path gave %+v, %v", req, err)
 	}
 }
