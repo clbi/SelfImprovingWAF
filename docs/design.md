@@ -40,10 +40,14 @@ These are working assumptions, not owner decisions. They can change.
 - **Rules:** the approval mode is set per app and defaults to `approve`. Loosening always needs approval, except for the pause after an update.
 - **Ranges and lengths:** learned limits get 50% headroom, and numbers that look like identifiers get no range, so that ordinary growth is not blocked.
 - **Access rules:** a suggested rule allows loopback and private networks unless the app is configured with others.
+- **Unreadable requests:** once a learned rule is in force, a request whose fields cannot be read (a body over 64 kB, a malformed query) is blocked where the rule applies. Otherwise padding a request would be a way around it. `trial.undetermined` in the admin API shows how many such requests a proposal has seen.
+- **Spelling of addresses:** rules also apply to other spellings that some servers accept, such as `/API//users` or `/admin;x`. Access rules also cover formats such as `/admin.json`.
+- **One visitor's word:** a rule in `auto` mode is held back only when at least 3 independent sources have sent something it would block.
 - **Stored traffic:** values are masked before they are written to disk, and also when the WAF is unsure. Examples are deleted after a configurable time.
 - **Scanning:** only apps in the WAF's own configuration are scanned. The scanner only reads, never submits forms, and is rate limited.
-- **Updates:** detected by comparing the app's responses over time, or by a deploy signal to the admin API. Someone is notified when rules pause. New script bundles or server versions show on every page, so on their own they pause nothing. A changed form pauses the rules for the address it is sent to.
+- **Updates:** detected by comparing the app's responses over time, or by a deploy signal to the admin API. Someone is notified when rules pause. New script bundles or server versions show on every page, so on their own they pause nothing. A changed form pauses the rules for the address it is sent to. Pages that are one of many, such as `/users/{id}`, only count when their form changes, since visitors decide what is on them.
 - **Admin API:** reachable only locally by default.
+- **Connections:** only WebSocket upgrades are let through, since nothing could be inspected inside h2c. A request body must arrive at 1 kB per second or faster, after 30 seconds.
 - **Dependencies:** Go's standard library first, and few other libraries.
 
 ## Open questions

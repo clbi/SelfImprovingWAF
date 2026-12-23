@@ -195,6 +195,9 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request, k kind) {
 		// Only fails if a reload retired the runtime since it was loaded.
 		if rt := s.current.Load(); rt.acquire() {
 			defer rt.release()
+			if k != kindAdmin { // which has limits of its own
+				limitSlowBody(w, r)
+			}
 			switch {
 			case k == kindHTTPS:
 				rt.handler.ServeHTTP(w, r)

@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"github.com/clbi/SelfImprovingWAF/internal/appmap"
@@ -162,6 +164,9 @@ func (rt *runtime) buildApp(app config.App, log *slog.Logger) (http.Handler, err
 		}
 		rt.onRetired = append(rt.onRetired, pool.Close)
 		handler = proxy.New(pool, log)
+		if slices.ContainsFunc(app.Upstreams, func(u config.Upstream) bool { return hasPath(u.URL) }) {
+			handler = proxy.StayBelow(handler)
+		}
 	}
 
 	// The map is closest to the app, so that it only learns from requests that
@@ -184,5 +189,11 @@ func (rt *runtime) buildApp(app config.App, log *slog.Logger) (http.Handler, err
 		}
 		handler = compress.Wrap(handler)
 	}
-	return proxy.AccessLog(log, headers.Wrap(redirects.Wrap(handler))), nil
+	return proxy.AccessLog(log, proxy.Clean(headers.Wrap(redirects.Wrap(handler)))), nil
+}
+
+// hasPath reports whether an upstream is more than a scheme and a host.
+func hasPath(upstream string) bool {
+	u, err := url.Parse(upstream)
+	return err == nil && u.Path != "" && u.Path != "/"
 }

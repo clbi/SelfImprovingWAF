@@ -2,9 +2,9 @@ package server
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -29,28 +29,73 @@ func (s ruleSource) learner(app string) (*appmap.Learner, error) {
 // Parse implements rules.Parser.
 func (ruleSource) Parse(_ string, r *http.Request) (rules.Request, error) {
 	req := appmap.ReadRequest(r, 0)
-	out := rules.Request{Method: req.Method, Incomplete: len(req.Problems) > 0}
-	for _, seg := range req.Segments {
-		// Servers disagree on which address such a path leads to, so access
-		// rules cannot tell either. Empty segments and ";" they can handle.
-		if seg == ".." || strings.ContainsAny(seg, "/\\\x00") {
-			return out, errors.New("the path can be read in several ways")
-		}
-		out.Path = append(out.Path, rules.Value{Text: seg})
+	out := rules.Request{Method: req.Method, Path: rulePath(req.Segments)}
+	// What is odd about the path is said by Loose and Ambiguous instead.
+	out.Incomplete = slices.ContainsFunc(req.Problems, func(p appmap.Problem) bool { return p != appmap.ProblemPath })
+	loose, ambiguous := loosePath(req.Segments)
+	out.Ambiguous = ambiguous
+	if !slices.Equal(loose, req.Segments) {
+		out.Loose = rulePath(loose)
 	}
-	out.Path = rootPath(out.Path)
 	for _, in := range req.Inputs {
 		out.Fields = append(out.Fields, rules.FieldValue{
 			In: ruleLocation(in.Location), Name: in.Name, Value: ruleValue(in.Kind, in.Value),
 		})
 	}
-	// The type of a path segment matters to rules on its placeholder.
-	for i, seg := range req.InputsFor(anyPath(len(req.Segments))) {
-		if i < len(req.Segments) && seg.Location == appmap.InPath {
-			out.Path[i] = ruleValue(seg.Kind, seg.Value)
-		}
+	if req.Opaque && req.MediaType != "" {
+		out.Fields = append(out.Fields, opaqueBody(req.MediaType))
 	}
 	return out, nil
+}
+
+// opaqueBody stands for a body that has no fields to look at, such as an image.
+// Counting its type as a field lets a rule on unknown fields stop content that
+// the app does not normally get, such as XML where it gets JSON.
+func opaqueBody(mediaType string) rules.FieldValue {
+	return rules.FieldValue{In: rules.InBody, Name: "{" + mediaType + "}", Value: rules.Value{Type: rules.TypeString}}
+}
+
+// rulePath classifies each segment, since the type matters to rules on its
+// placeholder.
+func rulePath(segments []string) []rules.Value {
+	var out []rules.Value
+	for _, seg := range (&appmap.Request{Segments: segments}).InputsFor(anyPath(len(segments))) {
+		out = append(out, ruleValue(seg.Kind, seg.Value))
+	}
+	return rootPath(out)
+}
+
+// maxDecoding is how many times a path that is encoded over and over is decoded.
+const maxDecoding = 3
+
+// loosePath reads a path as a forgiving server would: decoded again, without
+// empty segments or parameters, and with ".." followed. It is ambiguous when
+// servers disagree so much that access rules cannot tell what it leads to.
+func loosePath(segments []string) (loose []string, ambiguous bool) {
+	for _, seg := range segments {
+		for i := 0; strings.Contains(seg, "%"); i++ {
+			next, err := url.PathUnescape(seg)
+			if err != nil || next == seg {
+				break
+			}
+			if i == maxDecoding {
+				return segments, true
+			}
+			seg = next
+		}
+		ambiguous = ambiguous || strings.ContainsAny(seg, "/\\\x00")
+		for part := range strings.FieldsFuncSeq(seg, func(r rune) bool { return r == '/' || r == '\\' }) {
+			switch part, _, _ = strings.Cut(part, ";"); part {
+			case "", ".":
+			case "..":
+				ambiguous = true
+				loose = loose[:max(len(loose)-1, 0)]
+			default:
+				loose = append(loose, part)
+			}
+		}
+	}
+	return loose, ambiguous
 }
 
 // anyPath is an endpoint where every segment is a placeholder, which makes the
@@ -186,6 +231,15 @@ func ruleEndpoint(group []*appmap.Endpoint) rules.MapEndpoint {
 	for _, ref := range order {
 		out.Fields = append(out.Fields, *fields[ref])
 	}
+	for _, e := range group {
+		for mediaType, ev := range e.Behaviour.RequestTypes {
+			ref := rules.FieldRef{In: rules.InBody, Name: opaqueBody(mediaType).Name}
+			if ev.Confirmed && !appmap.HasFields(mediaType) && fields[ref] == nil {
+				fields[ref] = &rules.MapField{FieldRef: ref, FirstSeen: ev.First, Sources: ev.Sources}
+				out.Fields = append(out.Fields, *fields[ref])
+			}
+		}
+	}
 	return out
 }
 
@@ -314,6 +368,12 @@ func ruleExample(ex appmap.Example) rules.Example {
 			continue
 		}
 		req.Fields = append(req.Fields, rules.FieldValue{In: ruleLocation(in.Location), Name: in.Name, Value: v})
+	}
+	switch {
+	case ex.MediaType == appmap.UnconfirmedField:
+		req.Incomplete = true
+	case ex.MediaType != "" && !appmap.HasFields(ex.MediaType):
+		req.Fields = append(req.Fields, opaqueBody(ex.MediaType))
 	}
 	return rules.Example{ID: ex.ID, Time: ex.Time, Source: ex.Source, Request: req}
 }

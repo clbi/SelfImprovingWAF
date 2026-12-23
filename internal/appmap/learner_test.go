@@ -367,6 +367,30 @@ func TestNamesInPathsAreFolded(t *testing.T) {
 	}
 }
 
+func TestFewVisitorsCannotFoldRealPages(t *testing.T) {
+	l := open(t, Config{})
+	sendAll(l, 5, 25, visit{target: "/account"})
+	for i := range 60 {
+		send(l, 90+i%2, visit{target: fmt.Sprintf("/made-up-%c%c", 'a'+i%26, 'a'+i/26)})
+	}
+	l.wait()
+	m := l.Snapshot()
+	if m.Endpoint("GET", "/{name}") != nil || m.Endpoint("GET", "/account") == nil {
+		t.Error("two visitors made a real page disappear from the map")
+	}
+}
+
+func TestSmallRequestsStaySmallOnTheMap(t *testing.T) {
+	l := open(t, Config{MinSources: 1})
+	deep := strings.Repeat(`{"`+strings.Repeat("a", 60)+`":`, 20) + `{"x":1,"y":2}` + strings.Repeat("}", 20)
+	send(l, 1, visit{method: "POST", target: "/deep", contentType: "application/json", body: deep})
+	send(l, 1, visit{target: strings.Repeat("/a", 5000)})
+	l.wait()
+	if m := l.Snapshot(); len(m.Endpoints) != 0 || m.Skipped[string(ProblemTooComplex)] != 2 {
+		t.Errorf("learned %d endpoints, skipped %v", len(m.Endpoints), m.Skipped)
+	}
+}
+
 func TestFullMapMakesRoom(t *testing.T) {
 	l := open(t, Config{MaxEndpoints: 3})
 	sendAll(l, 3, 3, visit{target: "/real/page"})

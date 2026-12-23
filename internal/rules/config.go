@@ -32,8 +32,8 @@ type AppConfig struct {
 
 	// A rule activates itself in auto mode when its endpoint has been observed
 	// for MinObserved (default 7 days) from MinSources independent sources
-	// (default 20), and nothing has spoken against the rule in shadow for
-	// ShadowQuiet (default 24 hours).
+	// (default 20), and fewer than 3 independent sources have spoken against
+	// the rule in shadow for ShadowQuiet (default 24 hours).
 	MinObserved time.Duration
 	MinSources  int
 	ShadowQuiet time.Duration
@@ -83,6 +83,13 @@ func (c Config) withDefaults() (Config, error) {
 	c.Apps = apps
 	return c, nil
 }
+
+// objectors is how many independent sources it takes to keep a rule from
+// activating itself. If one were enough, anyone could keep the protection off
+// by sending an odd request now and then.
+func (a AppConfig) objectors() int { return min(a.MinSources, maxObjectors) }
+
+const maxObjectors = 3
 
 func (a AppConfig) withDefaults() (AppConfig, error) {
 	switch a.Mode {
