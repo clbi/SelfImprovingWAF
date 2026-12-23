@@ -23,4 +23,16 @@ type app struct {
 	Visit func(t *testing.T, v *visitor, n int)
 	// Found are paths that the scanner must find.
 	Found []string
+	// Attacks are known attacks that the core rules must stop.
+	Attacks []attack
+}
+
+// attack is a request that does harm when nothing protects the app.
+type attack struct {
+	Name, Method, Path string
+	ContentType, Body  string
+	// Status and Reveals are the app's answer when the attack succeeds.
+	// Reveals is part of the body.
+	Status  int
+	Reveals string
 }

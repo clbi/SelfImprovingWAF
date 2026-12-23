@@ -4,6 +4,8 @@ package e2e
 
 import (
 	"fmt"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -32,6 +34,22 @@ func TestWAF(t *testing.T) {
 	step(t, "visitors can use the app", func(t *testing.T) {
 		for n := range sources {
 			target.Visit(t, w.visitor(n+1), n)
+		}
+	})
+
+	step(t, "known attacks are stopped", func(t *testing.T) {
+		for _, a := range target.Attacks {
+			attacker := w.visitor(100)
+			if status, _ := attacker.do(t, a.Method, a.Path, a.ContentType, []byte(a.Body)); status != http.StatusForbidden {
+				t.Errorf("%s: got status %d, want 403", a.Name, status)
+			}
+			// Show that the attack is real, by going around the WAF.
+			attacker.client = http.DefaultClient
+			attacker.base = "http://" + protected.address
+			status, answer := attacker.do(t, a.Method, a.Path, a.ContentType, []byte(a.Body))
+			if status != a.Status || !strings.Contains(string(answer), a.Reveals) {
+				t.Errorf("%s: does not work without the WAF either: %d %.300s", a.Name, status, answer)
+			}
 		}
 	})
 
