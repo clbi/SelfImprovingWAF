@@ -2,17 +2,21 @@ package server
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/clbi/SelfImprovingWAF/internal/appmap"
+	"github.com/clbi/SelfImprovingWAF/internal/config"
 	"github.com/clbi/SelfImprovingWAF/internal/rules"
 	"github.com/clbi/SelfImprovingWAF/internal/scanner"
 )
@@ -127,7 +131,8 @@ func TestBodyWithoutTypeIsInspected(t *testing.T) {
 }
 
 func TestSlowBodyIsCutOff(t *testing.T) {
-	defer func(d time.Duration) { bodyGrace = d }(bodyGrace)
+	normal := bodyGrace
+	t.Cleanup(func() { bodyGrace = normal }) // after the server has stopped
 	bodyGrace = 100 * time.Millisecond
 	addr := freeAddr(t)
 	start(t, parse(t, addr, "upstreams: ['"+app(t, func(w http.ResponseWriter, r *http.Request) {
@@ -221,4 +226,155 @@ func TestVisitorsCannotPauseRules(t *testing.T) {
 	if len(got) != 3 || !slices.Equal(got[1].Parts, []string{rules.PartForms}) || len(got[1].Forms) != 1 {
 		t.Errorf("changes = %+v", got)
 	}
+}
+
+func TestOneVisitorHasLimitedConnections(t *testing.T) {
+	arrived, release := make(chan struct{}, 10), make(chan struct{})
+	backend := app(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/wait" {
+			arrived <- struct{}{}
+			<-release
+		}
+		io.WriteString(w, "ok")
+	})
+	addr := freeAddr(t)
+	settings := "upstreams: ['" + backend + "'], scan: {enabled: false}"
+	cfg := parse(t, addr, settings)
+	cfg.Limits.PerVisitor = 2
+	s := start(t, cfg)
+	defer sync.OnceFunc(func() { close(release) })()
+
+	var conns []net.Conn
+	open := func() (accepted bool) {
+		conn, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		io.WriteString(conn, "GET / HTTP/1.1\r\nHost: a.test\r\nUser-Agent: Mozilla/5.0\r\nAccept: */*\r\n\r\n")
+		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			return false
+		}
+		io.Copy(io.Discard, resp.Body)
+		conns = append(conns, conn)
+		return resp.StatusCode == 200
+	}
+	if !open() || !open() {
+		t.Fatal("connections within the limit were refused")
+	}
+	if open() {
+		t.Error("a connection over the limit was accepted")
+	}
+	conns[0].Close()
+	eventually(t, "a place to become free", open)
+	for _, c := range conns {
+		c.Close()
+	}
+
+	// Through a trusted proxy, requests are counted for each visitor.
+	cfg = parse(t, addr, settings)
+	cfg.Limits.PerVisitor = 2
+	cfg.TrustedProxies = []config.Network{config.Network(netip.MustParsePrefix("127.0.0.1/32"))}
+	if err := s.apply(cfg); err != nil {
+		t.Fatal(err)
+	}
+	send := func(client, path string) int {
+		req, _ := http.NewRequest("GET", "http://"+addr+path, nil)
+		req.Host = "a.test"
+		req.Header.Set("User-Agent", "Mozilla/5.0")
+		req.Header.Set("X-Forwarded-For", client)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Error(err)
+			return 0
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	for range 2 {
+		go send("2001:db8:0:1::1", "/wait")
+		<-arrived
+	}
+	if code := send("2001:db8:0:1::2", "/"); code != http.StatusTooManyRequests {
+		t.Errorf("a request over the limit gave %d", code)
+	}
+	if code := send("2001:db8:0:2::1", "/"); code != 200 {
+		t.Errorf("another visitor got %d", code)
+	}
+}
+
+func TestVisitorWhoStopsReadingIsCutOff(t *testing.T) {
+	normal := writeGrace
+	t.Cleanup(func() { writeGrace = normal }) // after the server has stopped
+	writeGrace = 300 * time.Millisecond
+	gone := make(chan struct{})
+	backend := app(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/slow" { // silence from the app is not the visitor's fault
+			for range 3 {
+				io.WriteString(w, "x")
+				w.(http.Flusher).Flush()
+				time.Sleep(2 * writeGrace)
+			}
+			return
+		}
+		defer close(gone)
+		for r.Context().Err() == nil {
+			if _, err := w.Write(make([]byte, 64<<10)); err != nil {
+				return
+			}
+		}
+	})
+	addr := freeAddr(t)
+	start(t, parse(t, addr, "upstreams: ['"+backend+"'], scan: {enabled: false}"))
+	head := " HTTP/1.1\r\nHost: a.test\r\nUser-Agent: Mozilla/5.0\r\nAccept: */*\r\n"
+	if code, body := exchange(t, addr, "GET /slow"+head+"Connection: close\r\n\r\n"); code != 200 || body != "xxx" {
+		t.Errorf("a slow app gave %d %q", code, body)
+	}
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	io.WriteString(conn, "GET /endless"+head+"\r\n")
+	select {
+	case <-gone:
+	case <-time.After(10 * time.Second):
+		t.Error("the answer is still being sent to a visitor who reads nothing")
+	}
+}
+
+func TestSecretsInPathsAreNotLogged(t *testing.T) {
+	var logs lockedBuffer
+	addr := freeAddr(t)
+	s := New("", "test", &logs)
+	t.Cleanup(func() { s.Shutdown(t.Context()) })
+	if err := s.apply(parse(t, addr, "upstreams: ['"+app(t, says("ok"))+"'], scan: {enabled: false}")); err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{"", "?q=<script>alert(1)</script>"} {
+		exchange(t, addr, "GET /reset/x7Kp2"+query+" HTTP/1.1\r\nHost: a.test\r\nUser-Agent: Mozilla/5.0\r\nAccept: */*\r\nConnection: close\r\n\r\n")
+	}
+	eventually(t, "both requests to be logged", func() bool { return strings.Count(logs.String(), `"/reset/{masked}"`) >= 3 })
+	if strings.Contains(logs.String(), "x7Kp2") {
+		t.Errorf("the code was logged:\n%s", &logs)
+	}
+}
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }

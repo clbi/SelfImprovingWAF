@@ -193,8 +193,13 @@ apps:
 		}
 	}
 
+	// The scan runs on its own beside the traffic, so its end is waited for.
 	var happened struct{ Items []events.Event }
-	call("GET", "/v1/events?limit=1000", "", &happened)
+	eventually(t, "the scan has finished", func() bool {
+		happened.Items = nil
+		call("GET", "/v1/events?limit=1000", "", &happened)
+		return slices.ContainsFunc(happened.Items, func(e events.Event) bool { return e.Type == events.ScanFinished })
+	})
 	reacted := map[string]bool{}
 	for _, e := range happened.Items {
 		switch e.Type {

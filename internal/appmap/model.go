@@ -304,6 +304,16 @@ func (ev *Evidence) addSources(hashes []uint64, need, track int) {
 	}
 }
 
+// patience is how long something must have been going on to be confirmed by few
+// sources although the endpoint has many. It lets rare but real use be learned.
+const patience = 7 * 24 * time.Hour
+
+func (ev *Evidence) confirmInTime(few int) {
+	if !ev.Confirmed && ev.Sources >= few && ev.Last.Sub(ev.First) >= patience {
+		ev.Confirmed, ev.ConfirmedAt = true, ev.Last
+	}
+}
+
 func (ev *Evidence) merge(o Evidence, need, track int) {
 	ev.Count += o.Count
 	if ev.First.IsZero() || (!o.First.IsZero() && o.First.Before(ev.First)) {

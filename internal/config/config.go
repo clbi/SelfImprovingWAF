@@ -25,6 +25,8 @@ type Config struct {
 	// and X-Forwarded-Proto headers are believed. The default is none.
 	TrustedProxies []Network `yaml:"trusted_proxies"`
 
+	Limits Limits `yaml:"limits"`
+
 	TLS   TLS   `yaml:"tls"`
 	Admin Admin `yaml:"admin"`
 	Log   Log   `yaml:"log"`
@@ -141,6 +143,9 @@ func (c *Config) normalize() {
 	}
 	if c.Log.Format == "" {
 		c.Log.Format = "json"
+	}
+	if c.Limits.PerVisitor == 0 {
+		c.Limits.PerVisitor = defaultVisitorLimit
 	}
 	if c.Syslog.AppName == "" {
 		c.Syslog.AppName = "waf"

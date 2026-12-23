@@ -78,8 +78,10 @@ type core struct {
 	dir   string
 	users int // guarded by openMu
 	queue chan observation
-	stop  chan struct{}
-	done  chan struct{}
+	// idle can be received from whenever nothing is being learned.
+	idle chan struct{}
+	stop chan struct{}
+	done chan struct{}
 
 	mu       sync.Mutex
 	cfg      Config
@@ -117,6 +119,7 @@ func Open(cfg Config) (*Learner, error) {
 		c = &core{
 			dir:      dir,
 			queue:    make(chan observation, queueLength),
+			idle:     make(chan struct{}),
 			stop:     make(chan struct{}),
 			done:     make(chan struct{}),
 			cfg:      cfg,
@@ -173,6 +176,7 @@ func (c *core) run() {
 		select {
 		case o := <-c.queue:
 			c.learn(o)
+		case c.idle <- struct{}{}:
 		case now := <-prunes.C:
 			c.prune(now)
 		case <-saves.C:

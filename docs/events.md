@@ -39,7 +39,7 @@ An event is a flat JSON object. Fields that do not apply are left out.
 
 - `source` is `core_rules`, `learned_rule` or `access_rule`. For the last two, `rule_id` is the rule's ID in the admin API.
 - `rule_id` and `fields` separate several values with commas. Texts are cut at 512 bytes, so an event is always smaller than 64 KiB.
-- `uri` is the path only. Query strings, bodies, cookies and tokens are never in an event. `fields` names the inputs that matched, without their values.
+- `uri` is the path only. Parts that look like a secret or tell who someone is are replaced, as in `/reset/{masked}` and `/users/{email}`. The same is done in the log. Query strings, bodies, cookies and tokens are never in an event. `fields` names the inputs that matched, without their values.
 - Visitors choose the method, host, path, user agent and field names. Treat them as untrusted text, which can also hold private data.
 - Requests from an [address you have blocked](admin-api.md#block-an-address) are counted on the block instead of becoming events.
 

@@ -24,6 +24,10 @@ const (
 	// maxSiblings is how many addresses that differ in one segment only may
 	// exist before the segment is taken to be a name, as in /blog/{name}.
 	maxSiblings = 30
+	// unusualShare is the part of an endpoint's sources, one in this many, that
+	// must show something new about it. Since the counting of sources stops at
+	// maxSources, more than maxSources/unusualShare are never needed.
+	unusualShare = 4
 )
 
 // observation is one finished request, waiting to be learned from.
@@ -153,8 +157,9 @@ func (c *core) learn(o observation) {
 	}
 	c.touch(o.time)
 
-	need := c.cfg.MinSources
-	e.Seen.add(o.source, o.time, need, max(need, maxSources))
+	few := c.cfg.MinSources
+	e.Seen.add(o.source, o.time, few, max(few, maxSources))
+	need := c.need(e)
 	b := &e.Behaviour
 	count(&b.Statuses, o.status)
 	count(&b.Credentials, o.credentials)
@@ -162,15 +167,15 @@ func (c *core) learn(o observation) {
 		count(&b.ResponseTypes, o.contentType)
 	}
 	if o.req.MediaType != "" {
-		c.fact(&b.RequestTypes, o.req.MediaType, o)
+		c.fact(&b.RequestTypes, o.req.MediaType, o, need)
 	}
 	if o.redirect != nil {
-		c.fact(&b.Redirects, joinTemplate(o.redirect), o)
+		c.fact(&b.Redirects, joinTemplate(o.redirect), o, need)
 	} else if o.otherHost != "" {
-		c.fact(&b.Redirects, o.otherHost, o)
+		c.fact(&b.Redirects, o.otherHost, o, need)
 	}
 	if o.req.BodySize > 0 {
-		b.MaxBody.raise(o.source, float64(roundSize(int(o.req.BodySize))), need)
+		b.MaxBody.raise(o.source, float64(roundSize(int(o.req.BodySize))), few)
 	}
 	if o.status != http.StatusSwitchingProtocols {
 		b.AvgMillis += (float64(o.took.Microseconds())/1000 - b.AvgMillis) / float64(e.Seen.Count)
@@ -190,13 +195,26 @@ func (c *core) learn(o observation) {
 		if seen[f] {
 			f.Repeated = true
 		} else {
-			f.Seen.add(o.source, o.time, need, max(need, maxSources))
+			c.see(&f.Seen, o, need, max(need, maxSources))
 			seen[f] = true
 		}
 		c.learnValue(e, f, i, o)
 	}
 	c.keepExample(e, in, o)
 	c.settle(e)
+}
+
+// need returns how many sources must show something new about e, such as a
+// field. When many already use the endpoint, a few who do something else are
+// unusual rather than normal, and it would be cheap for one person to be a few.
+func (c *core) need(e *Endpoint) int {
+	return max(c.cfg.MinSources, e.Seen.Sources/unusualShare)
+}
+
+// see adds an observation to the evidence for something about an endpoint.
+func (c *core) see(ev *Evidence, o observation, need, track int) {
+	ev.add(o.source, o.time, need, track)
+	ev.confirmInTime(c.cfg.MinSources)
 }
 
 func count[K comparable](m *map[K]int64, k K) {
@@ -207,7 +225,7 @@ func count[K comparable](m *map[K]int64, k K) {
 }
 
 // fact adds evidence for one of a few alternatives.
-func (c *core) fact(m *map[string]*Evidence, k string, o observation) {
+func (c *core) fact(m *map[string]*Evidence, k string, o observation, need int) {
 	if *m == nil {
 		*m = map[string]*Evidence{}
 	}
@@ -219,7 +237,7 @@ func (c *core) fact(m *map[string]*Evidence, k string, o observation) {
 		ev = &Evidence{}
 		(*m)[k] = ev
 	}
-	ev.add(o.source, o.time, c.cfg.MinSources, c.cfg.MinSources)
+	c.see(ev, o, need, need)
 }
 
 // dropWeakest makes room for a new field, so that someone who sends lots of
@@ -260,7 +278,7 @@ func newField(e *Endpoint, in Input) *Field {
 }
 
 func (c *core) learnValue(e *Endpoint, f *Field, in Input, o observation) {
-	need := c.cfg.MinSources
+	few, need := c.cfg.MinSources, c.need(e)
 	if !f.Sensitive && sensitiveValue(in.Value) {
 		f.Sensitive = true
 		f.Values, f.ValuesPartial = nil, false
@@ -275,15 +293,15 @@ func (c *core) learnValue(e *Endpoint, f *Field, in Input, o observation) {
 	if f.Kinds[in.Kind] == nil {
 		f.Kinds[in.Kind] = &Evidence{}
 	}
-	f.Kinds[in.Kind].add(o.source, o.time, need, need)
-	f.MaxLength.raise(o.source, float64(roundSize(in.Length)), need)
+	c.see(f.Kinds[in.Kind], o, need, need)
+	f.MaxLength.raise(o.source, float64(roundSize(in.Length)), few)
 	if f.Sensitive || in.Kind == KindEmpty || in.Kind == KindNull {
 		return
 	}
 	if in.Kind == KindInteger || in.Kind == KindDecimal {
 		if v, err := strconv.ParseFloat(strings.Replace(in.Value, ",", ".", 1), 64); err == nil {
-			f.Highest.raise(o.source, v, need)
-			f.Lowest.lower(o.source, v, need)
+			f.Highest.raise(o.source, v, few)
+			f.Lowest.lower(o.source, v, few)
 		}
 	}
 	if !storable(in.Kind, in.Value) {
@@ -302,7 +320,7 @@ func (c *core) learnValue(e *Endpoint, f *Field, in Input, o observation) {
 		i = len(f.Values)
 		f.Values = append(f.Values, &Value{Value: in.Value})
 	}
-	f.Values[i].Seen.add(o.source, o.time, need, need)
+	c.see(&f.Values[i].Seen, o, need, need)
 }
 
 // toExamples gives up on listing every value and keeps the most common ones.
@@ -518,7 +536,7 @@ func differsOnlyAt(a, b []string, i int) bool {
 // fold moves what is known about e into another endpoint, where segment i of
 // the path is a field.
 func (c *core) fold(e, into *Endpoint, i int) {
-	need := c.cfg.MinSources
+	few, need := c.cfg.MinSources, max(c.need(e), c.need(into))
 	track := max(need, maxSources)
 	name := splitTemplate(e.Path)[i]
 
@@ -529,7 +547,7 @@ func (c *core) fold(e, into *Endpoint, i int) {
 		a, b := &into.Behaviour, e.Behaviour
 		a.AvgMillis = (a.AvgMillis*float64(into.Seen.Count) + b.AvgMillis*float64(e.Seen.Count)) / float64(n)
 	}
-	into.Behaviour.merge(e.Behaviour, need)
+	into.Behaviour.merge(e.Behaviour, few, need)
 
 	// The path field is new: before this, the name was part of the path.
 	if e.Seen.Count > 0 {
@@ -547,8 +565,8 @@ func (c *core) fold(e, into *Endpoint, i int) {
 			pf.Kinds[kind] = &Evidence{}
 		}
 		pf.Kinds[kind].merge(e.Seen, need, need)
-		for _, src := range e.Seen.stillKnown(need) {
-			pf.MaxLength.raise(src, float64(roundSize(len(name))), need)
+		for _, src := range e.Seen.stillKnown(few) {
+			pf.MaxLength.raise(src, float64(roundSize(len(name))), few)
 		}
 		for _, ex := range c.examples[e] {
 			x := ExampleInput{Location: InPath, Name: in.Name, Kind: kind, Value: name, Length: len(name)}
@@ -559,11 +577,11 @@ func (c *core) fold(e, into *Endpoint, i int) {
 			ex.Inputs = append([]ExampleInput{x}, ex.Inputs...)
 		}
 	}
-	into.Seen.merge(e.Seen, need, track)
+	into.Seen.merge(e.Seen, few, track)
 
 	for _, f := range e.Fields {
 		if g := into.Field(f.Location, f.Name); g != nil {
-			g.merge(f, need, track)
+			g.merge(f, few, need, track)
 		} else if len(into.Fields) < maxFields {
 			into.Fields = append(into.Fields, f)
 		}
@@ -599,13 +617,13 @@ func (ev *Evidence) stillKnown(need int) []uint64 {
 	return s
 }
 
-func (b *Behaviour) merge(o Behaviour, need int) {
+func (b *Behaviour) merge(o Behaviour, few, need int) {
 	mergeCounts(&b.Statuses, o.Statuses)
 	mergeCounts(&b.ResponseTypes, o.ResponseTypes)
 	mergeCounts(&b.Credentials, o.Credentials)
 	mergeFacts(&b.RequestTypes, o.RequestTypes, need)
 	mergeFacts(&b.Redirects, o.Redirects, need)
-	b.MaxBody.merge(o.MaxBody, need, (*Limit).raise)
+	b.MaxBody.merge(o.MaxBody, few, (*Limit).raise)
 }
 
 func mergeCounts[K comparable](m *map[K]int64, o map[K]int64) {
@@ -643,19 +661,19 @@ func (l *Limit) merge(o Limit, need int, add func(*Limit, uint64, float64, int))
 	}
 }
 
-func (f *Field) merge(o *Field, need, track int) {
+func (f *Field) merge(o *Field, few, need, track int) {
 	f.Seen.merge(o.Seen, need, track)
 	f.Repeated = f.Repeated || o.Repeated
 	mergeFacts(&f.Kinds, o.Kinds, need)
-	f.MaxLength.merge(o.MaxLength, need, (*Limit).raise)
+	f.MaxLength.merge(o.MaxLength, few, (*Limit).raise)
 	if f.Sensitive || o.Sensitive {
 		f.Sensitive = true
 		f.Values, f.ValuesPartial = nil, false
 		f.Lowest, f.Highest = Limit{}, Limit{}
 		return
 	}
-	f.Highest.merge(o.Highest, need, (*Limit).raise)
-	f.Lowest.merge(o.Lowest, need, (*Limit).lower)
+	f.Highest.merge(o.Highest, few, (*Limit).raise)
+	f.Lowest.merge(o.Lowest, few, (*Limit).lower)
 	for _, v := range o.Values {
 		i := slices.IndexFunc(f.Values, func(w *Value) bool { return w.Value == v.Value })
 		if i < 0 {

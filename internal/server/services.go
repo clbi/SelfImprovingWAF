@@ -25,6 +25,7 @@ type services struct {
 	rules   *rules.Store
 	events  *events.Log
 	blocks  *blocklist.List
+	limits  visitorLimits
 
 	sender       *syslog.Sender // nil when events are not sent
 	senderConfig syslog.Config
