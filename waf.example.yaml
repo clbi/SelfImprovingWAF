@@ -55,6 +55,10 @@ apps:
     # written as {url: "http://shop-2:3000", weight: 2}.
     upstreams: ["http://shop:3000"]
     # Everything below is optional.
+    # For an https:// upstream whose certificate is not publicly trusted:
+    # upstream_tls: {ca_file: /etc/waf/shop-ca.pem, server_name: shop.internal}
+    # Refuse connections from anywhere else than a CDN and the internal network:
+    # connect_from: [192.0.2.0/24, 10.0.0.0/8]
     load_balancing:
       policy: round_robin # round_robin, least_conn, random or ip_hash
       health_check:

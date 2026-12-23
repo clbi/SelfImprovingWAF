@@ -3,6 +3,7 @@ package scanner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -38,7 +39,11 @@ func newClient(t Target) (*client, error) {
 	cfg := t.Config.withDefaults()
 	transport := t.Transport
 	if transport == nil {
-		transport = &http.Transport{ForceAttemptHTTP2: true, IdleConnTimeout: 30 * time.Second}
+		tlsConfig, err := t.TLS.ClientConfig()
+		if err != nil {
+			return nil, fmt.Errorf("scanner: app %q: %w", t.App, err)
+		}
+		transport = &http.Transport{ForceAttemptHTTP2: true, IdleConnTimeout: 30 * time.Second, TLSClientConfig: tlsConfig}
 	}
 	return &client{
 		target: t,

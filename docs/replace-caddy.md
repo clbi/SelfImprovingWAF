@@ -16,12 +16,15 @@ Run the WAF next to Caddy with the same configuration, compare the two, and then
 | `encode gzip` | `compress: true` |
 | `redir /old /new permanent` | `redirects: [{from: /old, to: /new, status: 301}]` |
 | `header X-Frame-Options DENY` | `headers: {response: {set: {X-Frame-Options: DENY}}}` |
+| `tls_trust_pool file`, `tls_server_name` | `upstream_tls: {ca_file: ..., server_name: ...}` |
+| `remote_ip` matcher that lets some networks in | `connect_from`. Others get 403 |
 | `header_up` in `reverse_proxy` | `headers: {request: ...}` |
-| `trusted_proxies` | `trusted_proxies`, for all apps |
+| `trusted_proxies`, `client_ip_headers` | `trusted_proxies`, for all apps. The visitor is read from `X-Forwarded-For`, which Cloudflare also sends |
+| `header_up X-Forwarded-For {client_ip}` | Always done |
 | `email`, `acme_ca` | `tls: {email: ..., directory_url: ...}` |
 | `import` of a snippet | Repeat the settings, or use a YAML anchor |
 
-These have no counterpart yet: `basic_auth`, `forward_auth`, HTTP/3, sending paths of one domain to different upstreams (`handle`, `handle_path`, `route`), upstreams with a certificate that is not publicly trusted (`tls_insecure_skip_verify`), wildcard certificates through DNS, `tls internal`, sending another `Host` to the upstream (`header_up Host`), and compression other than gzip. Leave a site that depends on one of them on Caddy.
+These have no counterpart yet: `basic_auth`, `forward_auth`, HTTP/3, sending paths of one domain to different upstreams (`handle`, `handle_path`, `route`), a fixed answer (`respond`), upstreams whose certificate is not checked at all (`tls_insecure_skip_verify`), wildcard certificates through DNS, `tls internal`, sending another `Host` to the upstream (`header_up Host`), and compression other than gzip. Leave a site that depends on one of them on Caddy.
 
 The WAF is also stricter than Caddy. Look for these per app:
 

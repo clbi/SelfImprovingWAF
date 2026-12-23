@@ -65,6 +65,10 @@ type Config struct {
 	// address in RemoteAddr.
 	ClientKey func(*http.Request) string
 
+	// TLS says how to recognize upstreams that speak HTTPS. It is not used
+	// together with Transport.
+	TLS TLS
+
 	// Transport makes the actual requests. The default suits most upstreams.
 	Transport http.RoundTripper
 }
@@ -149,6 +153,9 @@ func (c Config) build() ([]*upstream, error) {
 			return nil, errors.New("upstream: health check values cannot be negative")
 		}
 	}
+	if _, err := c.TLS.ClientConfig(); err != nil {
+		return nil, err
+	}
 	var out []*upstream
 	seen := map[string]bool{}
 	for _, b := range c.Upstreams {
@@ -189,7 +196,12 @@ func New(cfg Config) (*Pool, error) {
 	}
 	p := &Pool{cfg: cfg, upstreams: upstreams, transport: cfg.Transport}
 	if p.transport == nil {
+		tlsConfig, err := cfg.TLS.ClientConfig()
+		if err != nil {
+			return nil, err
+		}
 		p.ownsTrans = newTransport()
+		p.ownsTrans.TLSClientConfig = tlsConfig
 		p.transport = p.ownsTrans
 	}
 	ctx, cancel := context.WithCancel(context.Background())

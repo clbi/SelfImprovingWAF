@@ -56,9 +56,13 @@ func (s Scan) validate() []error {
 
 // ScanTarget returns how to scan the app, or false if it should not be scanned.
 // The first upstream is scanned, since all of them serve the same app.
-func (a App) ScanTarget() (scanner.Target, bool) {
+func (a App) ScanTarget() (target scanner.Target, wanted bool, err error) {
 	if len(a.Upstreams) == 0 || a.Scan.Enabled != nil && !*a.Scan.Enabled {
-		return scanner.Target{}, false
+		return scanner.Target{}, false, nil
+	}
+	tls, err := a.UpstreamTLS.load()
+	if err != nil {
+		return scanner.Target{}, false, err
 	}
 	host := ""
 	for _, d := range a.Domains {
@@ -71,6 +75,7 @@ func (a App) ScanTarget() (scanner.Target, bool) {
 		App:  a.Name,
 		URL:  a.Upstreams[0].URL,
 		Host: host,
+		TLS:  tls,
 		Config: scanner.Config{
 			ScanInterval:    a.Scan.Interval,
 			CheckInterval:   a.Scan.CheckInterval,
@@ -80,5 +85,5 @@ func (a App) ScanTarget() (scanner.Target, bool) {
 			ExtraPaths:      a.Scan.ExtraPaths,
 			ExcludePaths:    a.Scan.ExcludePaths,
 		},
-	}, true
+	}, true, nil
 }

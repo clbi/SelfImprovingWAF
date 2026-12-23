@@ -73,6 +73,11 @@ type App struct {
 	// Upstreams are the application's servers. An app has either upstreams or
 	// static files.
 	Upstreams []Upstream `yaml:"upstreams"`
+	// UpstreamTLS says how to recognize upstreams that speak HTTPS.
+	UpstreamTLS UpstreamTLS `yaml:"upstream_tls"`
+	// ConnectFrom, when set, is where connections to the app may come from. A
+	// proxy in front of the WAF is judged by its own address.
+	ConnectFrom []Network `yaml:"connect_from"`
 	// LoadBalancing controls how requests are spread over the upstreams.
 	LoadBalancing LoadBalancing `yaml:"load_balancing"`
 	// Static serves files from a directory instead of using upstreams.
