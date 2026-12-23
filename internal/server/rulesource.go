@@ -329,7 +329,11 @@ func (s ruleSource) Findings(_ context.Context, app string) ([]rules.Finding, er
 		if e.Scan == nil || strings.Contains(e.Scan.Path, "{") {
 			continue
 		}
-		sensitive := e.Scan.Label == findingLabel(scanner.KindAdmin) || e.Scan.Label == findingLabel(scanner.KindExposed)
+		sensitive := false
+		switch e.Scan.Label {
+		case findingLabel(scanner.KindAdmin), findingLabel(scanner.KindExposed), findingLabel(scanner.KindListing):
+			sensitive = true
+		}
 		out = append(out, rules.Finding{
 			Path:      e.Scan.Path,
 			Reason:    describeFinding(e.Scan),
@@ -348,6 +352,8 @@ func findingLabel(k scanner.Kind) string {
 		return "admin page"
 	case scanner.KindExposed:
 		return "exposed file"
+	case scanner.KindListing:
+		return "open file listing"
 	case scanner.KindLogin:
 		return "login page"
 	case scanner.KindAPI:
@@ -361,5 +367,9 @@ func describeFinding(f *appmap.Finding) string {
 	if what == "" {
 		what = "page"
 	}
-	return fmt.Sprintf("the scanner found this %s, which answered with status %d", what, f.Status)
+	reason := fmt.Sprintf("the scanner found this %s, which answered with status %d", what, f.Status)
+	if what == findingLabel(scanner.KindListing) {
+		reason += "; restricting it also restricts every file below it"
+	}
+	return reason
 }

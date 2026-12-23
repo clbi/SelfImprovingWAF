@@ -1,6 +1,7 @@
 package scanner
 
 import (
+	"bytes"
 	"path"
 	"strings"
 )
@@ -61,6 +62,59 @@ func guessKind(p string) Kind {
 		}
 	}
 	return KindPage
+}
+
+// sensitiveExtensions belong to files that are rarely meant for visitors:
+// backups, databases, keys and logs.
+var sensitiveExtensions = map[string]bool{
+	".bak": true, ".backup": true, ".old": true, ".orig": true, ".swp": true,
+	".sql": true, ".dump": true, ".db": true, ".sqlite": true, ".sqlite3": true, ".mdb": true,
+	".kdb": true, ".kdbx": true, ".key": true, ".pem": true, ".ppk": true, ".pfx": true, ".p12": true,
+	".jks": true, ".keystore": true, ".env": true, ".log": true,
+}
+
+// kindOf classifies an address that has been visited, which says more than the
+// address alone.
+func kindOf(r *response, d document) Kind {
+	kind := guessKind(r.path)
+	ok := r.status >= 200 && r.status < 300
+	switch {
+	case kind == KindExposed && !ok:
+		return KindPage // the application already refuses to show it
+	case kind == KindExposed || !ok:
+		return kind
+	case isListing(r, d):
+		return KindListing
+	case strings.HasSuffix(r.mediaType, "html"):
+		return kind // a page about a file, or a single-page app, but not the file
+	case sensitiveExtensions[strings.ToLower(path.Ext(r.path))], strings.HasSuffix(r.path, "~"):
+		return KindExposed
+	}
+	return kind
+}
+
+// isListing recognizes the directory listings of common servers: Apache, nginx,
+// Express, Python, Tomcat, Jetty, IIS and Go. /.well-known is meant to be read
+// by anyone.
+func isListing(r *response, d document) bool {
+	if !strings.HasSuffix(r.mediaType, "html") || strings.HasPrefix(r.path, "/.well-known") {
+		return false
+	}
+	title := strings.ToLower(d.title)
+	for _, prefix := range []string{"index of", "directory listing for", "listing directory", "directory:"} {
+		rest, ok := strings.CutPrefix(title, prefix)
+		if rest = strings.TrimLeft(rest, " ["); ok && strings.HasPrefix(rest, "/") {
+			return true
+		}
+	}
+	if bytes.Contains(r.body, []byte("[To Parent Directory]")) { // IIS
+		return true
+	}
+	// Go's file server gives no title, only links.
+	body := bytes.TrimSpace(r.body)
+	body = bytes.TrimPrefix(body, []byte("<!doctype html>\n"))
+	body = bytes.TrimPrefix(body, []byte("<meta name=\"viewport\" content=\"width=device-width\">\n"))
+	return bytes.HasPrefix(body, []byte("<pre>\n")) && bytes.HasSuffix(body, []byte("</pre>"))
 }
 
 // actionParts match anywhere in a path segment, as in deleteUser.

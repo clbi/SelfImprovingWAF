@@ -118,12 +118,16 @@ func (t Target) validate() error {
 type Kind string
 
 const (
-	KindPage    Kind = "page"
-	KindAdmin   Kind = "admin"
-	KindLogin   Kind = "login"
-	KindAPI     Kind = "api"
-	KindAsset   Kind = "asset"
-	KindExposed Kind = "exposed" // should probably not be reachable, such as /.env
+	KindPage  Kind = "page"
+	KindAdmin Kind = "admin"
+	KindLogin Kind = "login"
+	KindAPI   Kind = "api"
+	KindAsset Kind = "asset"
+	// KindExposed is a file that should probably not be reachable, such as
+	// /.env or a backup, but was.
+	KindExposed Kind = "exposed"
+	// KindListing is a directory that shows visitors which files it holds.
+	KindListing Kind = "listing"
 )
 
 // Source says how the scanner came to know about an address.

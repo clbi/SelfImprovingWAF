@@ -64,6 +64,14 @@ var juiceShop = app{
 			},
 		},
 		{
+			Name: "browse the app's open file listing", Kind: "access", Endpoint: "/ftp",
+			Status: http.StatusOK,
+			Try: func(t *testing.T, v *visitor) int {
+				status, _ := v.do(t, http.MethodGet, "/ftp", "", nil)
+				return status
+			},
+		},
+		{
 			Name: "read the app's internal figures", Kind: "access", Endpoint: "/metrics",
 			Status: http.StatusOK,
 			Try: func(t *testing.T, v *visitor) int {
