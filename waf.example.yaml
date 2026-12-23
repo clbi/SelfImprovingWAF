@@ -1,6 +1,13 @@
 # Example configuration. Check a file with: waf -check -config waf.yaml
 listen:
   http: ":80"
+  https: ":443"
+
+# Public domains get certificates from Let's Encrypt automatically, which means
+# that you accept its terms of service. Turn it off for one app with https: false.
+# Wildcards, IP addresses and local names such as app.test stay on plain HTTP.
+tls:
+  email: "" # optional, told to Let's Encrypt
 
 log:
   level: info # debug, info, warn or error

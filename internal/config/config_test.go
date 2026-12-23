@@ -56,6 +56,8 @@ func TestParseRejects(t *testing.T) {
 		"bad header":       {"apps:\n  - {name: a, domains: [a.test], upstreams: ['http://a'], headers: {response: {set: {'a b': c}}}}", "header"},
 		"negative scan":    {"apps:\n  - {name: a, domains: [a.test], upstreams: ['http://a'], scan: {interval: -1s}}", "scan.interval"},
 		"bad scan path":    {"apps:\n  - {name: a, domains: [a.test], upstreams: ['http://a'], scan: {exclude_paths: [admin]}}", "scan.exclude_paths"},
+		"same addresses":   {"listen: {http: ':80', https: ':80'}\napps:\n" + ok, "different addresses"},
+		"https wildcard":   {"apps:\n  - {name: a, domains: ['*.example.com'], upstreams: ['http://a'], https: true}", "cannot get a certificate"},
 		"bad level":        {"log: {level: loud}\napps:\n" + ok, "log.level"},
 		"bad address":      {"listen: {http: '80'}\napps:\n" + ok, "listen.http"},
 	}
@@ -128,5 +130,33 @@ func TestScanIsOnlyForAppsThatCanBeScanned(t *testing.T) {
 		if ok && (target.URL != "http://a" || target.Host != "a.test") {
 			t.Errorf("%s: target = %+v", settings, target)
 		}
+	}
+}
+
+func TestHTTPSDomains(t *testing.T) {
+	cfg, err := Parse([]byte(`
+apps:
+  - name: auto
+    domains: [shop.example.com, "*.example.com", localhost, app.test, db.internal, my_app.example.com, 10.0.0.1, "::1", räksmörgås.example.com]
+    upstreams: [http://a]
+`))
+	if err == nil {
+		t.Fatal("a domain with non-ASCII letters was accepted", cfg)
+	}
+	cfg, err = Parse([]byte(`
+apps:
+  - name: auto
+    domains: [shop.example.com, "*.example.com", localhost, app.test, db.internal, my_app.example.com, 10.0.0.1, "::1"]
+    upstreams: [http://a]
+  - name: off
+    domains: [plain.example.com]
+    upstreams: [http://a]
+    https: false
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.HTTPSDomains(); len(got) != 1 || got[0] != "shop.example.com" {
+		t.Errorf("HTTPSDomains() = %v", got)
 	}
 }

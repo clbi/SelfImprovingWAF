@@ -18,6 +18,7 @@ import (
 // Config is the whole configuration file.
 type Config struct {
 	Listen Listen `yaml:"listen"`
+	TLS    TLS    `yaml:"tls"`
 	Log    Log    `yaml:"log"`
 	// DataDir holds everything the WAF needs to remember. It must survive
 	// restarts. The default is /data. Changing it needs a restart.
@@ -29,6 +30,9 @@ type Config struct {
 type Listen struct {
 	// HTTP is a host:port address. The default is ":80".
 	HTTP string `yaml:"http"`
+	// HTTPS is a host:port address, only used when an app has HTTPS. The
+	// default is ":443".
+	HTTPS string `yaml:"https"`
 }
 
 // Log controls what is logged and how.
@@ -47,6 +51,10 @@ type App struct {
 	// Domains are the host names that belong to the app. "*.example.com"
 	// matches exactly one label in place of the star.
 	Domains []string `yaml:"domains"`
+	// HTTPS decides whether the app gets certificates and sends plain HTTP to
+	// HTTPS. When it is left out, that happens for every domain that can get a
+	// certificate, and the rest stay on plain HTTP.
+	HTTPS *bool `yaml:"https"`
 	// Upstreams are the application's servers. An app has either upstreams or
 	// static files.
 	Upstreams []Upstream `yaml:"upstreams"`
@@ -103,6 +111,9 @@ func (c *Config) normalize() {
 	if c.Listen.HTTP == "" {
 		c.Listen.HTTP = ":80"
 	}
+	if c.Listen.HTTPS == "" {
+		c.Listen.HTTPS = ":443"
+	}
 	if c.Log.Level == "" {
 		c.Log.Level = "info"
 	}
@@ -126,6 +137,15 @@ func (c *Config) validate() error {
 
 	if !validAddress(c.Listen.HTTP) {
 		fail("listen.http: %q is not a host:port address", c.Listen.HTTP)
+	}
+	if !validAddress(c.Listen.HTTPS) {
+		fail("listen.https: %q is not a host:port address", c.Listen.HTTPS)
+	}
+	if c.Listen.HTTP == c.Listen.HTTPS {
+		fail("listen: http and https need different addresses")
+	}
+	if u := c.TLS.DirectoryURL; u != "" && !strings.HasPrefix(u, "https://") {
+		fail("tls.directory_url: %q is not an https address", u)
 	}
 	switch c.Log.Level {
 	case "debug", "info", "warn", "error":
@@ -169,6 +189,9 @@ func (c *Config) validate() error {
 				fail("%s: domain %q is used more than once", where, d)
 			}
 			owners[d] = app.Name
+			if app.HTTPS != nil && *app.HTTPS && !canHaveCertificate(d) {
+				fail("%s: https is on, but %q cannot get a certificate automatically (leave https out to serve it over plain HTTP)", where, d)
+			}
 		}
 	}
 	return errors.Join(errs...)
