@@ -80,9 +80,9 @@ func TestPebble(t *testing.T) {
 			serve(t, &http.Server{Handler: app, TLSConfig: tlsConfig}, secure)
 
 			if tt.httpOpen {
-				stop := start(m)
+				m.Start()
 				waitForCerts(t, m)
-				stop()
+				m.Close()
 			} else {
 				// The first attempt uses http-01, which cannot work here. Rather
 				// than wait a minute for the retry, make both attempts ourselves.

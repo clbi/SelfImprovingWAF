@@ -6,11 +6,15 @@
 // Typical use:
 //
 //	m, err := autotls.New(autotls.Config{Domains: domains, StorageDir: "/data/tls"})
-//	go m.Run(ctx)
+//	m.Start()
+//	defer m.Close()
 //	plain := &http.Server{Addr: ":80", Handler: m.HTTPHandler(nil)}
 //	secure := &http.Server{Addr: ":443", Handler: app, TLSConfig: m.TLSConfig()}
 //	go plain.ListenAndServe()
 //	secure.ListenAndServeTLS("", "")
+//
+// To apply a new configuration, create a manager with Config.Previous set to the
+// one in use, point the listeners at it and call Start.
 //
 // The authority proves that we control a domain by connecting to it on port 80
 // (http-01) or port 443 (tls-alpn-01). At least one must be reachable from the
@@ -65,6 +69,13 @@ type Config struct {
 	// Zero means 443.
 	HTTPSPort int
 
+	// Previous is the manager that this one replaces, if any. Domains in both
+	// keep their certificate and their place in the renewal and retry schedule,
+	// so that reloading often does not contact the authority more often. It has
+	// no effect if the storage directory or authority differs. Previous keeps
+	// working until Start is called.
+	Previous *Manager
+
 	// Logger receives progress and errors. Nil means slog.Default().
 	Logger *slog.Logger
 }
@@ -91,17 +102,19 @@ type Manager struct {
 
 	challenges challenges
 
-	mu      sync.RWMutex
-	domains map[string]*domain
-	runCtx  context.Context // non-nil while Run is active
-	wg      sync.WaitGroup
+	mu       sync.RWMutex
+	domains  map[string]*domain
+	cancels  map[string]context.CancelFunc // stops the upkeep of one domain
+	previous *Manager                      // nil once started
+	started  bool
+	closed   bool
+	wg       sync.WaitGroup
 }
 
-// domain is the state of one managed name. All fields but name and cancel are
-// guarded by mu.
+// domain is the state of one managed name. A manager and the one it replaces
+// share it. All fields but name are guarded by mu.
 type domain struct {
-	name   string
-	cancel context.CancelFunc // guarded by Manager.mu; nil until maintenance starts
+	name string
 
 	mu       sync.RWMutex
 	cert     *tls.Certificate
@@ -111,7 +124,7 @@ type domain struct {
 }
 
 // New validates cfg, prepares the storage directory and loads the certificates
-// already in it. It does not contact the authority; Run does.
+// already in it. It does not contact the authority; Start does.
 func New(cfg Config) (*Manager, error) {
 	if cfg.StorageDir == "" {
 		return nil, errors.New("autotls: StorageDir is required")
@@ -138,6 +151,8 @@ func New(cfg Config) (*Manager, error) {
 		store:     st,
 		slots:     make(chan struct{}, maxConcurrentIssues),
 		domains:   map[string]*domain{},
+		cancels:   map[string]context.CancelFunc{},
+		previous:  cfg.Previous,
 	}
 	iss, err := newIssuer(cfg, st, &m.challenges)
 	if err != nil {
@@ -165,11 +180,12 @@ func (m *Manager) SetDomains(names []string) error {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for name, d := range m.domains {
+	for name := range m.domains {
 		if !wanted[name] {
-			if d.cancel != nil {
-				d.cancel()
+			if cancel := m.cancels[name]; cancel != nil {
+				cancel()
 			}
+			delete(m.cancels, name)
 			delete(m.domains, name)
 		}
 	}
@@ -177,42 +193,66 @@ func (m *Manager) SetDomains(names []string) error {
 		if m.domains[name] != nil {
 			continue
 		}
-		d := &domain{name: name}
-		cert, err := m.store.loadCert(name)
-		if err != nil {
-			m.log.Warn("ignoring unusable stored certificate", "domain", name, "error", err)
-		} else if cert != nil {
-			d.cert, d.next = cert, renewAt(cert)
+		d := m.inherit(name)
+		if d == nil {
+			d = &domain{name: name}
+			cert, err := m.store.loadCert(name)
+			if err != nil {
+				m.log.Warn("ignoring unusable stored certificate", "domain", name, "error", err)
+			} else if cert != nil {
+				d.cert, d.next = cert, renewAt(cert)
+			}
 		}
 		m.domains[name] = d
-		if m.runCtx != nil {
-			m.startLocked(d)
+		if m.started && !m.closed {
+			m.maintainLocked(d)
 		}
 	}
 	return nil
 }
 
-// Run obtains missing certificates and renews old ones until ctx is done. It
-// must be called at most once at a time.
-func (m *Manager) Run(ctx context.Context) {
-	m.mu.Lock()
-	m.runCtx = ctx
-	for _, d := range m.domains {
-		m.startLocked(d)
+func (m *Manager) inherit(name string) *domain {
+	if m.previous == nil || m.previous.store.dir != m.store.dir {
+		return nil
 	}
-	m.mu.Unlock()
+	return m.previous.lookup(name)
+}
 
-	<-ctx.Done()
-
+// Start closes Config.Previous and then, in the background, obtains missing
+// certificates and renews old ones until Close is called. Calling it again, or
+// after Close, does nothing.
+func (m *Manager) Start() {
 	m.mu.Lock()
-	m.runCtx = nil // no new goroutines from here on
+	defer m.mu.Unlock()
+	if m.started || m.closed {
+		return
+	}
+	m.started = true
+	if m.previous != nil {
+		m.previous.Close()
+		m.previous = nil // or every reload would keep all earlier managers alive
+	}
+	for _, d := range m.domains {
+		m.maintainLocked(d)
+	}
+}
+
+// Close stops the background work and waits for it to end. Certificates already
+// loaded can still be served. It does not affect Config.Previous, so a manager
+// that was never started can be discarded. Close may be called more than once.
+func (m *Manager) Close() {
+	m.mu.Lock()
+	m.closed = true
+	for _, cancel := range m.cancels {
+		cancel()
+	}
 	m.mu.Unlock()
 	m.wg.Wait()
 }
 
-func (m *Manager) startLocked(d *domain) {
-	ctx, cancel := context.WithCancel(m.runCtx)
-	d.cancel = cancel
+func (m *Manager) maintainLocked(d *domain) {
+	ctx, cancel := context.WithCancel(context.Background())
+	m.cancels[d.name] = cancel
 	m.wg.Go(func() {
 		defer cancel()
 		m.maintain(ctx, d)

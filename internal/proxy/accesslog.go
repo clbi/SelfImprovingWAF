@@ -1,0 +1,69 @@
+package proxy
+
+import (
+	"log/slog"
+	"net"
+	"net/http"
+	"time"
+)
+
+// AccessLog logs one line for each request. The query string is left out,
+// because it can hold passwords and other sensitive values.
+func AccessLog(log *slog.Logger, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		// Copied first, because a handler further in may change the request.
+		method, host, path := r.Method, r.Host, r.URL.Path
+		rec := &recorder{ResponseWriter: w}
+		completed := false
+		defer func() {
+			client, _, err := net.SplitHostPort(r.RemoteAddr)
+			if err != nil {
+				client = r.RemoteAddr
+			}
+			status := rec.status
+			if status == 0 && completed {
+				status = http.StatusOK
+			}
+			log.Info("request",
+				"client", client,
+				"method", method,
+				"host", host,
+				"path", path,
+				"status", status,
+				"bytes", rec.bytes,
+				"duration_ms", float64(time.Since(start).Microseconds())/1000,
+				"aborted", !completed,
+			)
+		}()
+		next.ServeHTTP(rec, r)
+		completed = true
+	})
+}
+
+// recorder notes the status and size of a response.
+type recorder struct {
+	http.ResponseWriter
+	status int
+	bytes  int64
+}
+
+func (r *recorder) WriteHeader(status int) {
+	// 1xx answers come before the real one, except 101 which ends the exchange.
+	if r.status == 0 && (status >= 200 || status == http.StatusSwitchingProtocols) {
+		r.status = status
+	}
+	r.ResponseWriter.WriteHeader(status)
+}
+
+func (r *recorder) Write(b []byte) (int, error) {
+	if r.status == 0 {
+		r.status = http.StatusOK
+	}
+	n, err := r.ResponseWriter.Write(b)
+	r.bytes += int64(n)
+	return n, err
+}
+
+// Unwrap lets http.ResponseController reach flushing and WebSocket upgrades.
+func (r *recorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }

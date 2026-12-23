@@ -62,14 +62,6 @@ func newManager(t *testing.T, dir string, domains ...string) *Manager {
 	return m
 }
 
-// start runs m until the returned function is called.
-func start(m *Manager) (stop func()) {
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { m.Run(ctx); close(done) }()
-	return func() { cancel(); <-done }
-}
-
 func served(m *Manager, name string) (*tls.Certificate, error) {
 	return m.GetCertificate(&tls.ClientHelloInfo{ServerName: name, SupportedProtos: []string{"h2"}})
 }
@@ -82,7 +74,8 @@ func TestRenewsWithAThirdOfTheLifetimeLeft(t *testing.T) {
 			issued.Add(1)
 			return selfSigned(t, name, 45*day), nil
 		}
-		defer start(m)()
+		m.Start()
+		defer m.Close()
 
 		synctest.Wait()
 		first, err := served(m, "Example.COM")
@@ -121,7 +114,7 @@ func TestBacksOffAndKeepsServingWhenRenewalFails(t *testing.T) {
 			times = append(times, time.Now())
 			return nil, errors.New("authority is down")
 		}
-		stop := start(m)
+		m.Start()
 		time.Sleep(60*day + 59*time.Minute)
 		synctest.Wait()
 		if _, err := served(m, "example.com"); err != nil {
@@ -130,7 +123,7 @@ func TestBacksOffAndKeepsServingWhenRenewalFails(t *testing.T) {
 		if s := m.Status()[0]; s.LastError != "authority is down" || s.Failures != 5 || s.NotAfter.IsZero() {
 			t.Errorf("unexpected status %+v", s)
 		}
-		stop()
+		m.Close()
 		if len(attempts) != 5 || attempts[4] != 4 {
 			t.Fatalf("attempts %v, want five in the first hour", attempts)
 		}
@@ -174,7 +167,8 @@ func TestSetDomainsWhileRunning(t *testing.T) {
 			}
 			return selfSigned(t, name, 90*day), nil
 		}
-		defer start(m)()
+		m.Start()
+		defer m.Close()
 		synctest.Wait()
 		before, err := served(m, "a.example")
 		if err != nil {
@@ -200,6 +194,64 @@ func TestSetDomainsWhileRunning(t *testing.T) {
 		}
 		if _, err := served(m, "c.example"); err != nil {
 			t.Errorf("added domain not served: %v", err)
+		}
+	})
+}
+
+func TestReplacingTheManager(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		var orders atomic.Int32
+		issue := func(_ context.Context, name string, _ int) (*tls.Certificate, error) {
+			orders.Add(1)
+			if name == "bad.example" {
+				return nil, errors.New("unreachable")
+			}
+			return selfSigned(t, name, 90*day), nil
+		}
+		replace := func(old *Manager, domains ...string) *Manager {
+			m, err := New(Config{Domains: domains, StorageDir: dir, Previous: old, Logger: slog.New(slog.DiscardHandler)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.issue = issue
+			return m
+		}
+
+		first := replace(nil, "good.example", "bad.example")
+		first.Start()
+		synctest.Wait()
+		cert, err := served(first, "good.example")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// A replacement that is discarded leaves the original running.
+		replace(first, "good.example").Close()
+		time.Sleep(61 * time.Second)
+		synctest.Wait()
+		if n := orders.Load(); n != 3 {
+			t.Fatalf("%d orders, want 3: one good, one bad and one retry", n)
+		}
+
+		second := replace(first, "good.example", "bad.example", "new.example")
+		if got, _ := served(second, "good.example"); got != cert {
+			t.Error("certificate not available before Start")
+		}
+		second.Start()
+		defer second.Close()
+		first.Close() // harmless twice
+		synctest.Wait()
+		if n := orders.Load(); n != 4 {
+			t.Errorf("%d orders, want 4: only the new domain may add one", n)
+		}
+		if s := second.Status()[0]; s.Domain != "bad.example" || s.Failures != 2 {
+			t.Errorf("retry schedule lost: %+v", s)
+		}
+		time.Sleep(5 * time.Minute)
+		synctest.Wait()
+		if n := orders.Load(); n != 5 {
+			t.Errorf("%d orders, want 5: the retry must happen once, in the new manager", n)
 		}
 	})
 }
