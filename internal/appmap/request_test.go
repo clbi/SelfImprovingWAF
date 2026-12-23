@@ -141,6 +141,14 @@ func TestProblems(t *testing.T) {
 	}
 }
 
+func TestEmptyBodyOfUnknownSize(t *testing.T) {
+	r := httptest.NewRequest("POST", "/", strings.NewReader(""))
+	r.ContentLength = -1
+	if req := ReadRequest(r, 0); len(req.Problems) > 0 || req.BodySize != 0 {
+		t.Errorf("got %+v", req)
+	}
+}
+
 func TestOpaqueBody(t *testing.T) {
 	req := read(t, "PUT", "/photo", "image/png", "\x89PNG")
 	if !req.Opaque || len(req.Problems) > 0 || req.MediaType != "image/png" {

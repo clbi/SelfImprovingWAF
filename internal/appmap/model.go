@@ -13,7 +13,9 @@ package appmap
 
 import (
 	"math/bits"
+	"net/http"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -34,6 +36,25 @@ func (m *Map) Endpoint(method, path string) *Endpoint {
 		}
 	}
 	return nil
+}
+
+// FixedPage reports whether path is on the map under an address of its own, and
+// not as one of many, such as /users/{id}.
+func (m *Map) FixedPage(path string) bool {
+	r, err := http.NewRequest(http.MethodGet, path, nil)
+	if err != nil {
+		return false
+	}
+	req := ReadRequest(r, 0)
+	mt := m.Matcher()
+	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		if e := mt.find(method, req.template); e != nil {
+			return !slices.ContainsFunc(splitTemplate(e.Path), func(seg string) bool {
+				return isPlaceholder(seg) && !strings.HasPrefix(seg, filePlaceholder)
+			})
+		}
+	}
+	return false
 }
 
 // State says how far the learning of an endpoint has come.

@@ -195,13 +195,13 @@ func newMatcher(kind Kind, endpoint Endpoint, field FieldRef, cond Condition) *m
 }
 
 // scope reports whether the rule is about the request's path.
-func (m *matcher) scope(path []Value) tri {
-	result := m.path.match(path)
+func (m *matcher) scope(path []Value, anyCase bool) tri {
+	result := m.path.match(path, anyCase)
 	for _, e := range m.except {
 		if result == no {
 			break
 		}
-		switch e.match(path) {
+		switch e.match(path, anyCase) {
 		case yes:
 			return no
 		case maybe:
@@ -226,7 +226,7 @@ func (m *matcher) evaluate(req *Request) Verdict {
 	if m.method != "" && m.method != method {
 		return NotApplicable
 	}
-	scope := m.scope(req.Path)
+	scope := m.scope(req.Path, req.anyCase)
 	if scope == no {
 		return NotApplicable
 	}
@@ -238,7 +238,7 @@ func (m *matcher) evaluate(req *Request) Verdict {
 }
 
 func (m *matcher) evaluateAccess(req *Request) Verdict {
-	switch accessMatch(m.prefix, accessSegments(req.Path)) {
+	switch accessMatch(m.prefix, accessSegments(req.loose().Path)) {
 	case no:
 		return NotApplicable
 	case maybe:
@@ -257,7 +257,7 @@ func (m *matcher) evaluateAccess(req *Request) Verdict {
 func (m *matcher) evaluateUnknownPath(req *Request) Verdict {
 	verdict := Violates
 	for _, p := range m.known {
-		switch p.match(req.Path) {
+		switch p.match(req.Path, req.anyCase) {
 		case yes:
 			return Allowed
 		case maybe:

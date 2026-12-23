@@ -25,6 +25,9 @@ type Report struct {
 	// Examples refers to requests that would have been blocked, at most
 	// maxReportExamples of them.
 	Examples []string `json:"examples"`
+
+	// against counts the sources of requests that were not clearly allowed.
+	against int
 }
 
 const maxReportExamples = 100
@@ -56,6 +59,7 @@ func (e *Engine) replay(ctx context.Context, app string, rules []Rule) ([]Report
 	reports := make([]Report, len(rules))
 	matchers := make([]*matcher, len(rules))
 	sources := make([]map[string]bool, len(rules))
+	against := make([]map[string]bool, len(rules))
 	now := e.store.now()
 	for i, r := range rules {
 		cond := r.Condition
@@ -64,7 +68,7 @@ func (e *Engine) replay(ctx context.Context, app string, rules []Rule) ([]Report
 		}
 		matchers[i] = newMatcher(r.Kind, r.Endpoint, r.field(), cond)
 		reports[i] = Report{Rule: r.ID, Version: r.Version, RanAt: now, Examples: []string{}}
-		sources[i] = make(map[string]bool)
+		sources[i], against[i] = make(map[string]bool), make(map[string]bool)
 	}
 	var from, to time.Time
 	err := e.src.Examples.EachExample(ctx, app, func(x Example) error {
@@ -80,10 +84,11 @@ func (e *Engine) replay(ctx context.Context, app string, rules []Rule) ([]Report
 				reports[i].Evaluated++
 			case Undetermined:
 				reports[i].Undetermined++
+				against[i][x.Source] = true
 			case Violates:
 				reports[i].Evaluated++
 				reports[i].WouldBlock++
-				sources[i][x.Source] = true
+				sources[i][x.Source], against[i][x.Source] = true, true
 				if len(reports[i].Examples) < maxReportExamples {
 					reports[i].Examples = append(reports[i].Examples, x.ID)
 				}
@@ -96,7 +101,7 @@ func (e *Engine) replay(ctx context.Context, app string, rules []Rule) ([]Report
 	}
 	for i := range reports {
 		reports[i].From, reports[i].To = from, to
-		reports[i].Sources = len(sources[i])
+		reports[i].Sources, reports[i].against = len(sources[i]), len(against[i])
 	}
 	return reports, nil
 }

@@ -1,6 +1,7 @@
 package appmap
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -22,6 +23,10 @@ const DefaultMaxBody = 64 << 10
 const (
 	maxInputs = 1000
 	maxDepth  = 32
+	// These keep a small request from taking up lots of memory or time once it
+	// is on the map.
+	maxNameLength = 256
+	maxSegments   = 64
 )
 
 // Problem is a reason not to trust the parsed view of a request: the app may
@@ -113,7 +118,7 @@ func (req *Request) problem(p Problem) {
 }
 
 func (req *Request) add(in Input) {
-	if len(req.Inputs) >= maxInputs {
+	if len(req.Inputs) >= maxInputs || len(in.Name) > maxNameLength {
 		req.problem(ProblemTooComplex)
 		return
 	}
@@ -135,6 +140,9 @@ func (req *Request) parsePath(u *url.URL) {
 		return
 	}
 	parts := strings.Split(raw, "/")
+	if len(parts) > maxSegments {
+		req.problem(ProblemTooComplex)
+	}
 	for i, p := range parts {
 		seg, err := url.PathUnescape(p)
 		if err != nil || seg == "" || seg == "." || seg == ".." || strings.ContainsAny(seg, "/\\;\x00") {
@@ -168,7 +176,30 @@ func (req *Request) parsePairs(loc Location, raw string) bool {
 	return ok
 }
 
+func isJSON(mediaType string) bool {
+	return mediaType == "application/json" || strings.HasSuffix(mediaType, "+json")
+}
+
+// HasFields reports whether bodies of a type are read into fields. Others are
+// opaque.
+func HasFields(mediaType string) bool {
+	return isJSON(mediaType) || mediaType == "application/x-www-form-urlencoded" || mediaType == "multipart/form-data"
+}
+
 func (req *Request) readBody(r *http.Request, maxBody int) {
+	if r.ContentLength < 0 {
+		// The size was not declared, so there may be nothing at all.
+		first := bufio.NewReader(r.Body)
+		_, err := first.Peek(1)
+		r.Body = struct {
+			io.Reader
+			io.Closer
+		}{first, r.Body}
+		if err == io.EOF {
+			req.BodySize = 0
+			return
+		}
+	}
 	mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || len(r.Header.Values("Content-Type")) != 1 {
 		req.Opaque = true
@@ -176,8 +207,7 @@ func (req *Request) readBody(r *http.Request, maxBody int) {
 		return
 	}
 	req.MediaType = mediaType
-	isJSON := mediaType == "application/json" || strings.HasSuffix(mediaType, "+json")
-	if !isJSON && mediaType != "application/x-www-form-urlencoded" && mediaType != "multipart/form-data" {
+	if !HasFields(mediaType) {
 		req.Opaque = true
 		return
 	}
@@ -211,7 +241,7 @@ func (req *Request) readBody(r *http.Request, maxBody int) {
 		return
 	}
 	switch {
-	case isJSON:
+	case isJSON(mediaType):
 		err = req.parseJSON(body)
 	case mediaType == "multipart/form-data":
 		err = req.parseMultipart(body, params["boundary"])
