@@ -1,8 +1,12 @@
 package config
 
 import (
+	"crypto/tls"
 	"net/netip"
+	"slices"
 	"strings"
+
+	"github.com/clbi/SelfImprovingWAF/internal/autotls"
 )
 
 // TLS controls where certificates come from.
@@ -14,23 +18,47 @@ type TLS struct {
 	DirectoryURL string `yaml:"directory_url"`
 	// CAFile has extra roots to trust when talking to a private authority.
 	CAFile string `yaml:"ca_file"`
+	// CertificateDir is a folder with certificates that were obtained in another
+	// way, such as Caddy's. Each is a NAME.crt next to a NAME.key.
+	CertificateDir string `yaml:"certificate_dir"`
+
+	files []*tls.Certificate // what was in CertificateDir, set by loadFiles
 }
 
-// HTTPSDomains returns the domains that get certificates and are served over
-// HTTPS.
-func (c *Config) HTTPSDomains() []string {
-	var domains []string
+// loadFiles reads the certificate folder.
+func (t *TLS) loadFiles() (err error) {
+	if t.CertificateDir != "" {
+		t.files, err = autotls.LoadFiles(t.CertificateDir)
+	}
+	return err
+}
+
+// hasFileFor reports whether a certificate in the folder covers d. IP addresses
+// are left out, since browsers do not say which one they are visiting.
+func (t *TLS) hasFileFor(d string) bool {
+	if _, err := netip.ParseAddr(d); err == nil || strings.Contains(d, "_") {
+		return false
+	}
+	return slices.ContainsFunc(t.files, func(c *tls.Certificate) bool { return autotls.Covers(c, d) })
+}
+
+// HTTPSDomains returns the domains that are served over HTTPS: those that get
+// certificates automatically, and those that only have one in the certificate
+// folder.
+func (c *Config) HTTPSDomains() (automatic, fromFiles []string) {
 	for _, app := range c.Apps {
 		if app.HTTPS != nil && !*app.HTTPS {
 			continue
 		}
 		for _, d := range app.Domains {
 			if canHaveCertificate(d) {
-				domains = append(domains, d)
+				automatic = append(automatic, d)
+			} else if c.TLS.hasFileFor(d) {
+				fromFiles = append(fromFiles, d)
 			}
 		}
 	}
-	return domains
+	return automatic, fromFiles
 }
 
 // canHaveCertificate reports whether a public authority could give d a

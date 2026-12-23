@@ -19,7 +19,7 @@
 // The authority proves that we control a domain by connecting to it on port 80
 // (http-01) or port 443 (tls-alpn-01). At least one must be reachable from the
 // internet; when one fails the next attempt uses the other. Wildcard names need
-// DNS access and are not supported.
+// DNS access, so their certificates can only come from files.
 //
 // Obtaining a certificate accepts the authority's terms of service on the
 // operator's behalf. The address of the terms is logged.
@@ -48,6 +48,17 @@ type Config struct {
 	// Domains are the host names to serve over HTTPS. Each gets its own
 	// certificate. Internationalised names such as "räksmörgås.se" are fine.
 	Domains []string
+
+	// CertDir is an optional folder with certificates that were obtained in
+	// another way, see LoadFiles. They are used for the domains they cover, and
+	// the authority is not asked for a new one until a third of the lifetime
+	// remains. The folder is read again every hour. When there are several
+	// certificates for a domain, the one that expires last is used.
+	CertDir string
+
+	// FileDomains are served over HTTPS too, but only with certificates from
+	// CertDir. They can be wildcards, which match one label.
+	FileDomains []string
 
 	// StorageDir holds the account key and the certificates. It must survive
 	// restarts, or every restart asks the authority for new certificates and
@@ -94,6 +105,9 @@ type Manager struct {
 	log       *slog.Logger
 	httpsPort int
 	store     *store
+	certDir   string
+	files     []*tls.Certificate // what was in certDir at first
+	fileOnly  map[string]bool    // domains that the authority is never asked about
 	slots     chan struct{}
 
 	// issue obtains a new certificate. Attempt counts the consecutive failures
@@ -121,6 +135,7 @@ type domain struct {
 	next     time.Time // when to contact the authority next; zero means now
 	failures int
 	lastErr  error
+	warned   bool // that a certificate from a file is due for renewal
 }
 
 // New validates cfg, prepares the storage directory and loads the certificates
@@ -149,6 +164,8 @@ func New(cfg Config) (*Manager, error) {
 		log:       cfg.Logger,
 		httpsPort: cfg.HTTPSPort,
 		store:     st,
+		certDir:   cfg.CertDir,
+		fileOnly:  map[string]bool{},
 		slots:     make(chan struct{}, maxConcurrentIssues),
 		domains:   map[string]*domain{},
 		cancels:   map[string]context.CancelFunc{},
@@ -159,14 +176,29 @@ func New(cfg Config) (*Manager, error) {
 		return nil, fmt.Errorf("autotls: %w", err)
 	}
 	m.issue = iss.issue
+	for _, n := range cfg.FileDomains {
+		parent, isWildcard := strings.CutPrefix(n, "*.")
+		name, err := normalize(parent)
+		if err != nil {
+			return nil, fmt.Errorf("autotls: %w", err)
+		}
+		if isWildcard {
+			name = "*." + name
+		}
+		m.fileOnly[name] = true
+	}
+	if m.certDir != "" {
+		if m.files, err = LoadFiles(m.certDir); err != nil {
+			return nil, fmt.Errorf("autotls: %w", err)
+		}
+	}
 	if err := m.SetDomains(cfg.Domains); err != nil {
 		return nil, err
 	}
 	return m, nil
 }
 
-// SetDomains replaces the set of managed domains without disturbing the ones
-// that stay. If any name is invalid nothing changes. Certificates of removed
+// SetDomains replaces Config.Domains without disturbing the ones that stay. If any name is invalid nothing changes. Certificates of removed
 // domains remain on disk and are used again if the domain comes back.
 func (m *Manager) SetDomains(names []string) error {
 	wanted := map[string]bool{}
@@ -177,6 +209,7 @@ func (m *Manager) SetDomains(names []string) error {
 		}
 		wanted[name] = true
 	}
+	maps.Copy(wanted, m.fileOnly)
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -196,13 +229,16 @@ func (m *Manager) SetDomains(names []string) error {
 		d := m.inherit(name)
 		if d == nil {
 			d = &domain{name: name}
-			cert, err := m.store.loadCert(name)
-			if err != nil {
-				m.log.Warn("ignoring unusable stored certificate", "domain", name, "error", err)
-			} else if cert != nil {
-				d.cert, d.next = cert, renewAt(cert)
+			if !m.fileOnly[name] {
+				cert, err := m.store.loadCert(name)
+				if err != nil {
+					m.log.Warn("ignoring unusable stored certificate", "domain", name, "error", err)
+				} else if cert != nil {
+					d.cert, d.next = cert, renewAt(cert)
+				}
 			}
 		}
+		d.adopt(m.files)
 		m.domains[name] = d
 		if m.started && !m.closed {
 			m.maintainLocked(d)
@@ -215,7 +251,7 @@ func (m *Manager) inherit(name string) *domain {
 	if m.previous == nil || m.previous.store.dir != m.store.dir {
 		return nil
 	}
-	return m.previous.lookup(name)
+	return m.previous.managed(name)
 }
 
 // Start closes Config.Previous and then, in the background, obtains missing
@@ -262,6 +298,15 @@ func (m *Manager) maintainLocked(d *domain) {
 // maintain keeps one domain's certificate fresh until ctx is done.
 func (m *Manager) maintain(ctx context.Context, d *domain) {
 	for ctx.Err() == nil {
+		m.refresh(d)
+		if m.fileOnly[d.name] {
+			m.warnIfDue(d)
+			select {
+			case <-ctx.Done():
+			case <-time.After(maxSleep):
+			}
+			continue
+		}
 		d.mu.RLock()
 		next, attempt := d.next, d.failures
 		d.mu.RUnlock()
@@ -375,10 +420,23 @@ func (m *Manager) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, 
 	return d.cert, nil
 }
 
-func (m *Manager) lookup(name string) *domain {
+// managed returns the domain with exactly this name, which can be a wildcard.
+func (m *Manager) managed(name string) *domain {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.domains[name]
+}
+
+// lookup returns the domain that a host belongs to. An exact name wins over a
+// wildcard.
+func (m *Manager) lookup(host string) *domain {
+	if d := m.managed(host); d != nil {
+		return d
+	}
+	if _, parent, found := strings.Cut(host, "."); found {
+		return m.managed("*." + parent)
+	}
+	return nil
 }
 
 // Status describes one managed domain, for the admin API and logs.

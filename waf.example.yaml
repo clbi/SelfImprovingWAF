@@ -16,9 +16,13 @@ limits:
 
 # Public domains get certificates from Let's Encrypt automatically, which means
 # that you accept its terms of service. Turn it off for one app with https: false.
-# Wildcards, IP addresses and local names such as app.test stay on plain HTTP.
+# Wildcards, IP addresses and local names such as app.test stay on plain HTTP,
+# unless certificate_dir has a certificate for them.
 tls:
   email: "" # optional, told to Let's Encrypt
+  # Certificates from elsewhere, each a NAME.crt next to a NAME.key. They are used
+  # until they are due for renewal. See docs/replace-caddy.md.
+  # certificate_dir: /etc/waf/certs
 
 # The admin API is only reachable from the same machine or container, unless you
 # give it another address and a token of at least 32 characters.

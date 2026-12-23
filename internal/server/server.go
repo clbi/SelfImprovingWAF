@@ -178,7 +178,8 @@ func (s *Server) apply(cfg *config.Config) error {
 	}
 	// Last, so that what the scanner finds goes to the new configuration.
 	s.services.apply(cfg)
-	next.log.Info("configuration applied", "apps", len(cfg.Apps), "https_domains", len(cfg.HTTPSDomains()))
+	automatic, fromFiles := cfg.HTTPSDomains()
+	next.log.Info("configuration applied", "apps", len(cfg.Apps), "https_domains", len(automatic)+len(fromFiles))
 	return nil
 }
 

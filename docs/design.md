@@ -53,6 +53,7 @@ These are working assumptions, not owner decisions. They can change.
 - **Logs:** the query is never logged, and secrets and personal data in the path are masked by pattern.
 - **Visitor limits:** one address can have 512 connections and 512 requests in progress. The number is configurable, and trusted proxies are exempt.
 - **Connections:** only WebSocket upgrades are let through, since nothing could be inspected inside h2c. A request body must arrive at 1 kB per second or faster, after 30 seconds, and a visitor who has not received a piece of the answer in 2 minutes is cut off.
+- **Certificates from files:** a certificate from another proxy is served until it is due for renewal, and then the WAF gets its own. Wildcards only come from files.
 - **Dependencies:** Go's standard library first, and few other libraries.
 
 ## Open questions
