@@ -23,6 +23,24 @@ type Config struct {
 	// Interval is how often the engine syncs with the map. The default is a minute.
 	Interval time.Duration
 	Apps     map[string]AppConfig
+	// OnBlock is called for every request that a rule stops, if it is set. It
+	// must return quickly and be safe for concurrent use.
+	OnBlock func(Block)
+}
+
+// Block is a request that was stopped. Like the log, it has no values from the
+// request except its path.
+type Block struct {
+	ID     string // also shown to the visitor
+	Time   time.Time
+	App    string
+	Client string // IP address
+	Method string
+	Path   string
+	// Rule is empty when the request could not be read, and was stopped because
+	// an access rule might have applied to it.
+	Rule string
+	Kind Kind
 }
 
 // AppConfig configures the rules of one app. A zero value means the default.

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -11,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/clbi/SelfImprovingWAF/internal/adminapi"
 	"github.com/clbi/SelfImprovingWAF/internal/config"
 )
 
@@ -71,7 +74,14 @@ func callAPI(args []string, stdin io.Reader, stdout io.Writer) error {
 			*method = http.MethodPost
 		}
 	}
-	req, err := http.NewRequest(*method, "http://"+localAddress(api.Listen)+flags.Arg(0), body)
+	transport, scheme := &http.Transport{}, "http://"
+	if cfg.Admin.TLS != nil {
+		scheme = "https://"
+		if transport.TLSClientConfig, err = trustOnly(cfg.Admin.TLS); err != nil {
+			return err
+		}
+	}
+	req, err := http.NewRequest(*method, scheme+localAddress(api.Listen)+flags.Arg(0), body)
 	if err != nil {
 		return err
 	}
@@ -79,15 +89,15 @@ func callAPI(args []string, stdin io.Reader, stdout io.Writer) error {
 	if req.URL.Path == "/v1/config" {
 		req.Header.Set("Content-Type", "application/yaml")
 	}
-	if api.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+api.Token)
+	if token := bestToken(api); token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	for name, values := range headers {
 		req.Header[name] = values
 	}
 
 	// The token must not leave the machine through a proxy from the environment.
-	client := &http.Client{Transport: &http.Transport{}, Timeout: time.Minute}
+	client := &http.Client{Transport: transport, Timeout: time.Minute}
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
@@ -105,6 +115,39 @@ func callAPI(args []string, stdin io.Reader, stdout io.Writer) error {
 		return fmt.Errorf("the answer was %s", resp.Status)
 	}
 	return nil
+}
+
+// bestToken returns the token with the most access, or "" if none is needed.
+func bestToken(api adminapi.Config) string {
+	if api.Token != "" {
+		return api.Token
+	}
+	for _, level := range []adminapi.Access{adminapi.AccessFull, adminapi.AccessOperate, adminapi.AccessRead} {
+		for _, c := range api.Clients {
+			if c.Access == level {
+				return c.Token
+			}
+		}
+	}
+	return ""
+}
+
+// trustOnly accepts exactly the configured certificate. It is usually not made
+// out to localhost, and can be self-signed.
+func trustOnly(settings *config.AdminTLS) (*tls.Config, error) {
+	cert, err := settings.Certificate()
+	if err != nil {
+		return nil, err
+	}
+	return &tls.Config{
+		InsecureSkipVerify: true, // replaced by VerifyConnection
+		VerifyConnection: func(state tls.ConnectionState) error {
+			if len(state.PeerCertificates) == 0 || !bytes.Equal(state.PeerCertificates[0].Raw, cert.Certificate[0]) {
+				return errors.New("the certificate is not the one in the configuration; reload the WAF if the file was replaced")
+			}
+			return nil
+		},
+	}, nil
 }
 
 // localAddress turns an address that listens on every interface into one that

@@ -192,6 +192,18 @@ apps:
 		}
 	}
 
+	var events struct{ Items []adminapi.Event }
+	call("GET", "/v1/events", "", &events)
+	reacted := map[string]bool{}
+	for _, e := range events.Items {
+		reacted[e.Source+" "+e.Kind+" "+e.Path] = len(e.Rules) == 1 && e.Client == "127.0.1.1"
+	}
+	for _, want := range []string{"learned_rule blocked /orders", "access_rule blocked /admin"} {
+		if !reacted[want] {
+			t.Errorf("no event %q in %+v", want, events.Items)
+		}
+	}
+
 	// A deploy pauses the learned rules it names, but never access rules.
 	if code := call("POST", "/v1/apps/shop/deployed", `{"endpoints": ["POST /orders"]}`, nil); code != http.StatusAccepted {
 		t.Errorf("the deploy signal gave %d", code)
