@@ -98,6 +98,9 @@ func TestClientsHaveTheAccessTheyWereGiven(t *testing.T) {
 		{AccessOperate, "POST", "/v1/apps/shop/rules/r2/retire", ""},
 		{AccessOperate, "POST", "/v1/apps/shop/rules/approve", ""},
 		{AccessOperate, "POST", "/v1/apps/shop/rules/reject", ""},
+		{AccessRead, "GET", "/v1/blocks", ""},
+		{AccessOperate, "POST", "/v1/blocks", ""},
+		{AccessOperate, "DELETE", "/v1/blocks/x", ""},
 		{AccessOperate, "POST", "/v1/apps/shop/scan", ""},
 		{AccessOperate, "POST", "/v1/apps/shop/deployed", ""},
 		{AccessFull, "DELETE", "/v1/apps/shop/examples", ""},
@@ -130,7 +133,7 @@ func TestClientsAreChecked(t *testing.T) {
 		"same token":    {Clients: []Client{good, {Name: "b", Token: token, Access: AccessFull}}},
 		"owner's token": {Token: token, Clients: []Client{good}},
 	} {
-		if _, err := New(cfg, depsOf(&fake{}, &ConfigFile{}), slog.New(slog.DiscardHandler)); err == nil {
+		if _, err := New(cfg, depsOf(t, &fake{}, &ConfigFile{}), slog.New(slog.DiscardHandler)); err == nil {
 			t.Errorf("%s was accepted", name)
 		} else if strings.Contains(err.Error(), token) {
 			t.Errorf("%s: the error contains the token", name)

@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/clbi/SelfImprovingWAF/internal/blocklist"
 	"github.com/clbi/SelfImprovingWAF/internal/scanner"
 )
 
@@ -177,8 +178,13 @@ type fixture struct {
 
 const initialConfig = `{"valid":true,"n":1}`
 
-func depsOf(f *fake, c *ConfigFile) Deps {
-	return Deps{Apps: f, Map: f, Examples: f, Rules: f, Scanner: f, Deploys: f, Notifications: f, Events: NewEventLog(), Config: c}
+func depsOf(t *testing.T, f *fake, c *ConfigFile) Deps {
+	t.Helper()
+	blocks, err := blocklist.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Deps{Apps: f, Map: f, Examples: f, Rules: f, Scanner: f, Deploys: f, Notifications: f, Events: NewEventLog(), Blocks: blocks, TrustedProxies: testProxies, Config: c}
 }
 
 func setup(t *testing.T, cfg Config) *fixture {
@@ -214,7 +220,7 @@ func setup(t *testing.T, cfg Config) *fixture {
 	if err := os.WriteFile(fx.config.Path, []byte(initialConfig), 0o640); err != nil {
 		t.Fatal(err)
 	}
-	s, err := New(cfg, depsOf(fx.fake, fx.config), slog.New(slog.NewTextHandler(&fx.log, nil)))
+	s, err := New(cfg, depsOf(t, fx.fake, fx.config), slog.New(slog.NewTextHandler(&fx.log, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -379,7 +385,7 @@ func TestStartRequiresTokenOutsideLoopback(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := New(tt.cfg, depsOf(&fake{}, &ConfigFile{}), slog.New(slog.DiscardHandler))
+			_, err := New(tt.cfg, depsOf(t, &fake{}, &ConfigFile{}), slog.New(slog.DiscardHandler))
 			if (err == nil) != tt.ok {
 				t.Errorf("err = %v, want ok = %v", err, tt.ok)
 			}
@@ -399,7 +405,7 @@ func TestWithoutTokenOnlyLoopbackConnections(t *testing.T) {
 }
 
 func TestMissingDependency(t *testing.T) {
-	deps := depsOf(&fake{}, &ConfigFile{})
+	deps := depsOf(t, &fake{}, &ConfigFile{})
 	deps.Rules = nil
 	if _, err := New(Config{}, deps, slog.New(slog.DiscardHandler)); err == nil {
 		t.Error("New accepted a missing dependency")
@@ -712,7 +718,7 @@ func TestReloadFromDisk(t *testing.T) {
 }
 
 func TestServe(t *testing.T) {
-	deps := depsOf(&fake{}, &ConfigFile{})
+	deps := depsOf(t, &fake{}, &ConfigFile{})
 	deps.Version, deps.Started = "v1.2.3", time.Now().Add(-time.Hour)
 	api, err := New(Config{}, deps, slog.New(slog.DiscardHandler))
 	if err != nil {

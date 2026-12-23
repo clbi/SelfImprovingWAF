@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/clbi/SelfImprovingWAF/internal/blocklist"
 )
 
 // apiError is an error with an answer for the client.
@@ -39,7 +41,9 @@ func toAPIError(err error) *apiError {
 		return known
 	case errors.As(err, &invalid):
 		return errorf(http.StatusUnprocessableEntity, "invalid_config", "%v", invalid)
-	case errors.Is(err, ErrNotFound):
+	case errors.Is(err, blocklist.ErrFull):
+		return errorf(http.StatusConflict, "too_many_blocks", "%d addresses are already blocked; remove some first", blocklist.MaxBlocks)
+	case errors.Is(err, ErrNotFound), errors.Is(err, blocklist.ErrNotFound):
 		return errorf(http.StatusNotFound, "not_found", "not found")
 	case errors.Is(err, ErrRuleChanged):
 		return errorf(http.StatusConflict, "rule_changed", "the rule has changed since the given version; read it again")

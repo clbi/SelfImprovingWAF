@@ -62,7 +62,7 @@ type API struct {
 // there is no token, in which case the WAF must not start.
 func New(cfg Config, deps Deps, log *slog.Logger) (*API, error) {
 	if deps.Apps == nil || deps.Map == nil || deps.Examples == nil || deps.Rules == nil ||
-		deps.Scanner == nil || deps.Deploys == nil || deps.Notifications == nil || deps.Events == nil || deps.Config == nil {
+		deps.Scanner == nil || deps.Deploys == nil || deps.Notifications == nil || deps.Events == nil || deps.Blocks == nil || deps.Config == nil {
 		return nil, errors.New("admin API: a dependency is missing")
 	}
 	if cfg.Listen == "" {
