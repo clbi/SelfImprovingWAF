@@ -27,6 +27,9 @@ const (
 	LoginFailed      Type = "login_failed"
 	Started          Type = "waf_started"
 	Stopped          Type = "waf_stopped"
+	// Request is any request. These are only sent as syslog, and only if the
+	// configuration asks for them.
+	Request Type = "request"
 )
 
 // Severity uses the names from syslog.
@@ -42,7 +45,7 @@ func (t Type) severity() Severity {
 	switch t {
 	case RequestBlocked, LoginFailed:
 		return Warning
-	case ScanStarted, ScanFinished:
+	case ScanStarted, ScanFinished, Request:
 		return Info
 	}
 	return Notice

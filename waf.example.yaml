@@ -39,6 +39,7 @@ admin:
 # syslog:
 #   address: "soc.internal:6514"
 #   ca: /etc/waf/ca.pem
+#   access_log: errors # also send requests: off (default), errors (4xx and 5xx) or all
 
 log:
   level: info # debug, info, warn or error

@@ -20,6 +20,22 @@ type Syslog struct {
 	// Cert and Key are PEM files that identify the WAF to the server.
 	Cert string `yaml:"cert"`
 	Key  string `yaml:"key"`
+	// AccessLog also sends requests: errors for those that were answered with
+	// 4xx or 5xx, or all. The default is off.
+	AccessLog string `yaml:"access_log"`
+}
+
+// Values of Syslog.AccessLog.
+const (
+	AccessLogOff    = "off"
+	AccessLogErrors = "errors"
+	AccessLogAll    = "all"
+)
+
+// LogsAccess reports whether a request that was answered with status should be
+// sent. Status 0 means that there was no answer, which is an error too.
+func (s Syslog) LogsAccess(status int) bool {
+	return s.AccessLog == AccessLogAll || s.AccessLog == AccessLogErrors && (status == 0 || status >= 400)
 }
 
 // SenderConfig returns the settings, and false if nothing should be sent.
@@ -30,6 +46,11 @@ func (s Syslog) SenderConfig() (syslog.Config, bool) {
 func (c *Config) validateSyslog() []error {
 	var errs []error
 	s := c.Syslog
+	switch s.AccessLog {
+	case "", AccessLogOff, AccessLogErrors, AccessLogAll:
+	default:
+		errs = append(errs, fmt.Errorf("syslog.access_log: %q must be off, errors or all", s.AccessLog))
+	}
 	if s.Address == "" {
 		if s != (Syslog{AppName: s.AppName}) {
 			errs = append(errs, errors.New("syslog.address: an address is needed"))
