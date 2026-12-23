@@ -1,6 +1,6 @@
 # Test against a real app
 
-Runs the WAF's container in front of [OWASP Juice Shop](https://owasp.org/www-project-juice-shop/), a web shop that is insecure on purpose, and follows it from the first visitor until the app has been updated. Needs Linux and Docker. Nothing outside this machine is contacted, except to download the images.
+Runs the WAF's container in front of [OWASP Juice Shop](https://owasp.org/www-project-juice-shop/), a web shop that is insecure on purpose, and follows it from the first visitor, through learning and approved rules, until the app has been updated and learned again. Needs Linux and Docker. Nothing outside this machine is contacted, except to download the images.
 
 ```sh
 docker build -t waf .
