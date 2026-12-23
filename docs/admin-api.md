@@ -1,0 +1,94 @@
+# Admin API
+
+Lets a person and other programs read the map, decide on rules and change settings while the WAF runs. Terms are defined in [CONTEXT.md](../CONTEXT.md).
+
+The package `internal/adminapi` implements everything below. It is not connected to the running WAF yet.
+
+## Access
+
+- The API has its own address, `127.0.0.1:9180` by default, and is never reachable through an app's domain. In a container, loopback means inside the container.
+- Any other address requires a bearer token of at least 32 characters, and the WAF does not start without one. If a token is configured, it is required on loopback too. Send it as `Authorization: Bearer TOKEN`.
+- The API speaks plain HTTP. On a network you do not trust, put it behind something that adds TLS, or the token can be read on the way.
+- The `Host` header must be `localhost`, a loopback address, the configured address or one of the allowed hosts. Requests from web pages on other sites are refused.
+- Every change must have `Content-Type: application/json`, even without a body.
+- Every attempted change is logged with time, action, target and result.
+
+```sh
+curl http://localhost:9180/v1/status
+
+curl -X POST -H 'Content-Type: application/json' -d '{"version": 3}' \
+  http://localhost:9180/v1/apps/shop/rules/RULE_ID/approve
+```
+
+## Common behaviour
+
+- Answers are JSON unless stated otherwise. Times are in RFC 3339 format.
+- Errors look like `{"error": {"code": "...", "message": "..."}}`. Use the code in programs, since messages can change.
+- Unknown or misspelled query parameters and body fields are errors. They are never ignored.
+- An endpoint is written as a method and a path template, such as `GET /orders/{id}`. In a query string, encode it: `endpoint=GET%20/orders/%7Bid%7D`.
+- Lists look like `{"items": [...], "next_cursor": "..."}`. `limit` is 1 to 1000, by default 100. To get the next page, send `next_cursor` as `cursor`. On the last page it is missing.
+
+## Endpoints
+
+| Method and path | Query or body | Answer |
+| --- | --- | --- |
+| `GET /v1/status` | | Version, uptime, and the apps with their approval mode |
+| `GET /v1/apps/{app}/map` | | The map as JSON, or as Markdown with `Accept: text/markdown` |
+| `GET /v1/apps/{app}/map/changes` | `since`, a time | List of changes to the map, oldest first |
+| `GET /v1/apps/{app}/examples` | `endpoint` | List of examples, newest first. Masked fields have `"masked": true` and no value |
+| `DELETE /v1/apps/{app}/examples` | `endpoint` | `{"deleted": 12}`. **Without `endpoint`, all of the app's examples are deleted** |
+| `GET /v1/apps/{app}/rules` | `state`: `proposed`, `active`, `paused`, `rejected` or `retired` | List of rules with explanation, evidence and history |
+| `POST /v1/apps/{app}/rules/{id}/replay` | | Replay report. Changes nothing |
+| `POST /v1/apps/{app}/rules/{id}/approve` | `{"version": 3}` | The rule after the change |
+| `POST /v1/apps/{app}/rules/{id}/reject` | `{"version": 3}` | The rule after the change |
+| `POST /v1/apps/{app}/rules/{id}/retire` | `{"version": 3}` | The rule after the change |
+| `GET /v1/apps/{app}/findings` | | List of findings, newest first |
+| `POST /v1/apps/{app}/scan` | | `202` when the scan has started |
+| `POST /v1/apps/{app}/deployed` | Optional `{"endpoints": ["GET /orders/{id}"]}` | `202` when the signal is received |
+| `GET /v1/notifications` | | List of things to look at in all apps, newest first |
+| `GET /v1/config` | | The configuration file as YAML, with an `ETag` |
+| `PUT /v1/config` | The complete new configuration, with `If-Match` | `200` when the new configuration is in use |
+
+### Deciding on a rule
+
+`version` is the version of the rule you looked at. If the rule has changed since, the answer is `409` with the code `rule_changed`, and nothing happens. Read the rule again before deciding.
+
+### Deploy signal
+
+Send it after a deploy, so that the WAF does not have to discover the update by itself. The app is scanned in both cases. With a list of endpoints, the learned rules for them pause at once. Without one, the result of the scan decides what pauses.
+
+### Changing the configuration
+
+The file is returned as it is, comments included. `PUT` takes YAML with `Content-Type: application/yaml`, or JSON with `application/json`.
+
+```sh
+curl -D headers.txt -o waf.yaml http://localhost:9180/v1/config
+# edit waf.yaml, and use the ETag from headers.txt
+curl -X PUT -H 'Content-Type: application/yaml' -H 'If-Match: "ETAG"' \
+  --data-binary @waf.yaml http://localhost:9180/v1/config
+```
+
+The new configuration is checked, written to the file and then taken into use without downtime. If any step fails, the previous one stays in use and in the file. Secrets are references to files or environment variables, so they are never part of the answer.
+
+## Error codes
+
+| Status | Code | Meaning |
+| --- | --- | --- |
+| 400 | `invalid_query`, `invalid_body`, `invalid_endpoint` | The request is malformed. The message says how |
+| 401 | `unauthorized` | The token is missing or wrong |
+| 403 | `host_not_allowed`, `foreign_origin` | See [Access](#access) |
+| 403 | `token_required` | The connection did not arrive on loopback, and no token is configured |
+| 404 | `unknown_app`, `not_found` | No such app, rule or address |
+| 405 | `method_not_allowed` | See the `Allow` header |
+| 409 | `rule_changed` | The rule is no longer at the given version |
+| 409 | `invalid_state` | The rule's state does not allow the action |
+| 409 | `scan_running` | The app is already being scanned |
+| 409 | `config_read_only` | The configuration file or its folder cannot be written, for example because it is mounted read-only |
+| 409 | `invalid_config` | On `GET`: the file on disk has been edited and is not valid. The answer still has its `ETag`, so it can be replaced |
+| 412 | `config_changed` | The file has changed since the `ETag` in `If-Match` |
+| 413 | `body_too_large` | The limit is 1 MiB by default |
+| 415 | `unsupported_media_type` | The `Content-Type` is missing or wrong |
+| 422 | `invalid_config` | On `PUT`: the new configuration is not valid. The message says why |
+| 428 | `if_match_required` | `PUT /v1/config` needs `If-Match` |
+| 500 | `reload_failed` | The new configuration is valid but could not be started, for example because a port is taken |
+| 500 | `internal` | See the WAF's log |
