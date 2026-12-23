@@ -628,3 +628,53 @@ func TestSecondUpdateBeforeAnyTrafficRestartsLearning(t *testing.T) {
 		t.Errorf("learning since %v in state %s, want after %v", e.LearningSince, e.State, second)
 	}
 }
+
+// TestAFewCannotShapeABusyEndpoint covers someone with access to more networks
+// than MinSources, such as through a VPN.
+func TestAFewCannotShapeABusyEndpoint(t *testing.T) {
+	odd := visit{method: "POST", target: "/orders?isAdmin=1", contentType: "application/json", body: `{"quantity":"all"}`}
+	for _, tt := range []struct {
+		users, others int
+		want          bool
+	}{{4, 3, true}, {60, 5, false}, {60, 8, true}} {
+		l := open(t, Config{})
+		sendAll(l, tt.users, 60, order(2, "red"))
+		for i := range 3 * tt.others {
+			send(l, 200+i%tt.others, odd)
+		}
+		l.wait()
+		e := l.Snapshot().Endpoint("POST", "/orders")
+		if got := e.Field(InQuery, "isAdmin").Seen.Confirmed; got != tt.want {
+			t.Errorf("%+v: the field is confirmed: %v", tt, got)
+		}
+		if got := e.Field(InJSON, "quantity").Kinds[KindWord].Confirmed; got != tt.want {
+			t.Errorf("%+v: the kind is confirmed: %v", tt, got)
+		}
+	}
+}
+
+func TestRareUseIsLearnedInTime(t *testing.T) {
+	c := &core{cfg: Config{MinSources: 3}}
+	var ev Evidence
+	start := time.Now()
+	see := func(source uint64, after time.Duration) {
+		c.see(&ev, observation{source: source, time: start.Add(after)}, 8, 8)
+	}
+	see(1, 0)
+	see(2, time.Hour)
+	see(2, 2*patience)
+	if ev.Confirmed {
+		t.Error("two sources were enough")
+	}
+	ev = Evidence{}
+	see(1, 0)
+	see(2, 0)
+	see(3, patience-time.Hour)
+	if ev.Confirmed {
+		t.Error("confirmed too early")
+	}
+	see(1, patience)
+	if !ev.Confirmed {
+		t.Error("never confirmed")
+	}
+}

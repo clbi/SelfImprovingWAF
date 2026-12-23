@@ -104,6 +104,7 @@ The log names the client in every change it makes. `waf api` uses `admin.token`,
 - `source` is `core_rules`, `learned_rule` or `access_rule`. For the last two, `rules` has the ID of the rule in this API.
 - `id` is the reference that the visitor saw on the block page.
 - The latest 10,000 events are kept in memory. `missed` is true if events after your cursor are gone, because there were too many or because the WAF restarted. The WAF's log has all blocked requests.
+- Parts of the path that look like a secret or tell who someone is are replaced, such as `/reset/{masked}` or `/users/{email}`. The same is done in the log.
 - Visitors choose the method, path and field names. Treat them as untrusted text, which can also hold private data.
 
 ### Block an address

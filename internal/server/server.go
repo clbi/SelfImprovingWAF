@@ -204,6 +204,9 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request, k kind) {
 			defer rt.release()
 			if k == kindHTTP || k == kindHTTPS { // the admin API has limits of its own
 				limitSlowBody(w, r)
+				paced := newPacedWriter(w)
+				defer paced.finish()
+				w = paced
 			}
 			switch {
 			case k == kindHTTPS:
@@ -229,6 +232,9 @@ func (s *Server) serve(ln net.Listener, k kind, rt *runtime) *listener {
 		IdleTimeout:       2 * time.Minute,
 		MaxHeaderBytes:    64 << 10,
 		ErrorLog:          slog.NewLogLogger(s.liveLogger().Handler(), slog.LevelDebug),
+	}
+	if k == kindHTTP || k == kindHTTPS {
+		srv.ConnState = s.watchConns
 	}
 	serve := srv.Serve
 	switch k {

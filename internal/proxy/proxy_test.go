@@ -68,7 +68,7 @@ func front(t *testing.T, app http.HandlerFunc) (*httptest.Server, *bytes.Buffer)
 	t.Cleanup(backend.Close)
 	var logs bytes.Buffer
 	log := slog.New(slog.NewJSONHandler(&logs, nil))
-	srv := httptest.NewServer(AccessLog(log, New(pool(t, upstream.Config{Upstreams: []upstream.Upstream{{URL: backend.URL}}}), log)))
+	srv := httptest.NewServer(AccessLog(log, strings.ToUpper, New(pool(t, upstream.Config{Upstreams: []upstream.Upstream{{URL: backend.URL}}}), log)))
 	t.Cleanup(srv.Close)
 	return srv, &logs
 }
@@ -198,7 +198,7 @@ func TestAccessLogLeavesOutQueryValues(t *testing.T) {
 	if err := json.Unmarshal(logs.Bytes(), &line); err != nil {
 		t.Fatal(err)
 	}
-	if line.Path != "/login" || line.Client != "127.0.0.1" || line.Status != 418 || line.Bytes != 3 || line.Aborted {
+	if line.Path != "/LOGIN" || line.Client != "127.0.0.1" || line.Status != 418 || line.Bytes != 3 || line.Aborted {
 		t.Errorf("unexpected log line: %s", logs)
 	}
 }

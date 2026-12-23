@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"github.com/clbi/SelfImprovingWAF/internal/adminapi"
+	"github.com/clbi/SelfImprovingWAF/internal/appmap"
 	"github.com/clbi/SelfImprovingWAF/internal/config"
 	"github.com/clbi/SelfImprovingWAF/internal/crs"
 	"github.com/clbi/SelfImprovingWAF/internal/rules"
@@ -30,7 +31,7 @@ func (rt *runtime) buildProtection(app config.App, log *slog.Logger, events *adm
 func attackEvent(app string, e crs.Event) adminapi.Event {
 	out := adminapi.Event{
 		ID: e.ID, Time: e.Time, App: app, Kind: adminapi.EventSuspected, Source: adminapi.SourceCoreRules,
-		Client: e.ClientIP, Method: e.Method, Path: e.Path, Score: e.InboundScore, WouldBlock: e.WouldBlock,
+		Client: e.ClientIP, Method: e.Method, Path: appmap.MaskPath(e.Path), Score: e.InboundScore, WouldBlock: e.WouldBlock,
 	}
 	if e.Blocked {
 		out.Kind = adminapi.EventBlocked
@@ -46,7 +47,7 @@ func attackEvent(app string, e crs.Event) adminapi.Event {
 func ruleEvent(b rules.Block) adminapi.Event {
 	out := adminapi.Event{
 		ID: b.ID, Time: b.Time, App: b.App, Kind: adminapi.EventBlocked, Source: adminapi.SourceLearnedRule,
-		Client: b.Client, Method: b.Method, Path: b.Path,
+		Client: b.Client, Method: b.Method, Path: appmap.MaskPath(b.Path),
 	}
 	if b.Kind == rules.KindAccess {
 		out.Source = adminapi.SourceAccessRule
@@ -69,7 +70,7 @@ func logAttack(log *slog.Logger, e crs.Event) {
 		ids = append(ids, m.RuleID)
 		fields = append(fields, m.Fields...)
 	}
-	log.Warn(msg, "event", e.ID, "client", e.ClientIP, "method", e.Method, "path", e.Path,
+	log.Warn(msg, "event", e.ID, "client", e.ClientIP, "method", e.Method, "path", appmap.MaskPath(e.Path),
 		"score", e.InboundScore, "would_block", e.WouldBlock, "core_rules", ids, "fields", fields)
 }
 

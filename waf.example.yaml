@@ -8,6 +8,12 @@ listen:
 # visitors behind a proxy look like one, and nothing is learned from them.
 # trusted_proxies: [172.18.0.0/16, 192.0.2.10]
 
+# How many connections, and how many requests in progress, one address can have
+# at the same time. Trusted proxies are not limited, but each visitor behind
+# them is. A negative number means no limit.
+limits:
+  per_visitor: 512
+
 # Public domains get certificates from Let's Encrypt automatically, which means
 # that you accept its terms of service. Turn it off for one app with https: false.
 # Wildcards, IP addresses and local names such as app.test stay on plain HTTP.

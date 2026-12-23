@@ -22,6 +22,9 @@ func TestParseFillsInDefaults(t *testing.T) {
 	if cfg.Listen.HTTP != ":80" || cfg.Log.Level != "info" || cfg.Log.Format != "json" {
 		t.Errorf("unexpected defaults: %+v %+v", cfg.Listen, cfg.Log)
 	}
+	if cfg.Limits.PerVisitor != 512 {
+		t.Errorf("visitor limit = %d, want the default", cfg.Limits.PerVisitor)
+	}
 	if got := cfg.Apps[0].Domains[0]; got != "shop.example.com" {
 		t.Errorf("domain = %q, want it lowercased without the trailing dot", got)
 	}

@@ -9,8 +9,9 @@ import (
 )
 
 // AccessLog logs one line for each request. The query string is left out,
-// because it can hold passwords and other sensitive values.
-func AccessLog(log *slog.Logger, next http.Handler) http.Handler {
+// because it can hold passwords and other sensitive values. The path is logged as
+// maskPath returns it.
+func AccessLog(log *slog.Logger, maskPath func(string) string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		// Copied first, because a handler further in may change the request.
@@ -30,7 +31,7 @@ func AccessLog(log *slog.Logger, next http.Handler) http.Handler {
 				"client", client,
 				"method", method,
 				"host", host,
-				"path", path,
+				"path", maskPath(path),
 				"status", status,
 				"bytes", rec.bytes,
 				"duration_ms", float64(time.Since(start).Microseconds())/1000,

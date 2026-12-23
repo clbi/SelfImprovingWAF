@@ -23,6 +23,7 @@ type services struct {
 	rules   *rules.Store
 	events  *adminapi.EventLog
 	blocks  *blocklist.List
+	limits  visitorLimits
 }
 
 // newServices starts the services. What the scanner finds goes to the runtime

@@ -35,6 +35,9 @@ type runtime struct {
 	rules     *rules.Engine
 	log       *slog.Logger
 
+	trusted      []netip.Prefix
+	visitorLimit int // not above 0 when there is no limit
+
 	onRetired []func() error // background work, stopped as soon as it is replaced
 	onDrained []func() error // resources, closed after the last request
 
@@ -125,7 +128,9 @@ func build(cfg *config.Config, log *slog.Logger, previous *runtime, svc *service
 		})
 	}
 	trusted := proxy.TrustedProxies(cfg.TrustedNetworks())
-	rt.handler, rt.plain = trusted.Resolve(router), trusted.Resolve(plain)
+	rt.trusted, rt.visitorLimit = trusted, cfg.Limits.PerVisitor
+	rt.handler = trusted.Resolve(rt.limitRequests(&svc.limits.requests, router))
+	rt.plain = trusted.Resolve(rt.limitRequests(&svc.limits.requests, plain))
 	return rt, nil
 }
 
@@ -205,7 +210,7 @@ func (rt *runtime) buildApp(app config.App, log *slog.Logger, svc *services, tru
 		handler = compress.Wrap(handler)
 	}
 	handler = svc.blocks.Middleware(trusted, log, proxy.Clean(headers.Wrap(redirects.Wrap(handler))))
-	return proxy.AccessLog(log, handler), nil
+	return proxy.AccessLog(log, appmap.MaskPath, handler), nil
 }
 
 // hasPath reports whether an upstream is more than a scheme and a host.
