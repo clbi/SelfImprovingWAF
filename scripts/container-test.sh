@@ -52,6 +52,12 @@ expect 502 b.test
 
 docker exec "$front" /waf api -config /etc/waf/front.yaml /v1/status | grep '"version":"ci"' >/dev/null
 
+# The image carries the SBOM of the binary in it. Only the time differs.
+docker cp -q "$front:/waf.cdx.json" "$dir/image.json"
+docker exec "$front" /waf sbom >"$dir/binary.json"
+diff <(grep -v '"timestamp"' "$dir/image.json") <(grep -v '"timestamp"' "$dir/binary.json")
+grep '"purl": "pkg:github/coreruleset/coreruleset@' "$dir/image.json" >/dev/null
+
 docker stop "$front" >/dev/null
 code=$(docker inspect -f '{{.State.ExitCode}}' "$front")
 [ "$code" = 0 ] || { echo "exit code $code after stop" >&2; exit 1; }

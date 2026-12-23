@@ -34,4 +34,12 @@ docker exec waf /waf api -H 'Accept: text/markdown' /v1/apps/shop/map
 docker exec waf /waf api '/v1/apps/shop/rules?state=proposed'
 ```
 
+Every build carries a software bill of materials (SBOM) in CycloneDX format. It lists the Go version, every Go module and the OWASP Core Rule Set. The binary writes its own, and the image also has it as `/waf.cdx.json`, where scanners can find it:
+
+```sh
+docker exec waf /waf sbom
+```
+
+The image's root certificates, copied from Alpine, are not in the list.
+
 To change the configuration through the API, mount the folder without `:ro` and make it writable for user 65532.
