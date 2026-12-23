@@ -76,4 +76,6 @@ docker exec waf /waf sbom
 
 The image's root certificates, copied from Alpine, are not in the list.
 
+CI checks the Go version and the modules against known vulnerabilities for every change and once a day. The daily run also fails when the Core Rule Set has a newer release.
+
 To change the configuration through the API, mount the folder without `:ro` and make it writable for user 65532.
