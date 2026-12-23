@@ -1,0 +1,432 @@
+// Package autotls gives the WAF automatic HTTPS: it obtains a certificate for
+// every configured domain from an ACME certificate authority (Let's Encrypt by
+// default), stores it on disk, renews it in good time and redirects plain HTTP
+// to HTTPS.
+//
+// Typical use:
+//
+//	m, err := autotls.New(autotls.Config{Domains: domains, StorageDir: "/data/tls"})
+//	go m.Run(ctx)
+//	plain := &http.Server{Addr: ":80", Handler: m.HTTPHandler(nil)}
+//	secure := &http.Server{Addr: ":443", Handler: app, TLSConfig: m.TLSConfig()}
+//	go plain.ListenAndServe()
+//	secure.ListenAndServeTLS("", "")
+//
+// The authority proves that we control a domain by connecting to it on port 80
+// (http-01) or port 443 (tls-alpn-01). At least one must be reachable from the
+// internet; when one fails the next attempt uses the other. Wildcard names need
+// DNS access and are not supported.
+//
+// Obtaining a certificate accepts the authority's terms of service on the
+// operator's behalf. The address of the terms is logged.
+package autotls
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"net"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/acme"
+	"golang.org/x/net/idna"
+)
+
+// Config describes which certificates to manage and how.
+type Config struct {
+	// Domains are the host names to serve over HTTPS. Each gets its own
+	// certificate. Internationalised names such as "räksmörgås.se" are fine.
+	Domains []string
+
+	// StorageDir holds the account key and the certificates. It must survive
+	// restarts, or every restart asks the authority for new certificates and
+	// soon hits its rate limits.
+	StorageDir string
+
+	// Email is an optional contact address given to the authority.
+	Email string
+
+	// DirectoryURL is the ACME directory of the authority.
+	// Empty means Let's Encrypt production.
+	DirectoryURL string
+
+	// CAFile is an optional PEM file with extra roots to trust when talking to
+	// the authority itself, for a private one.
+	CAFile string
+
+	// HTTPSPort is the public port HTTP requests are redirected to.
+	// Zero means 443.
+	HTTPSPort int
+
+	// Logger receives progress and errors. Nil means slog.Default().
+	Logger *slog.Logger
+}
+
+const (
+	maxConcurrentIssues = 4
+	issueTimeout        = 3 * time.Minute
+	// Waits are cut into pieces this long so that a machine that was suspended,
+	// or whose clock was corrected, notices a due renewal.
+	maxSleep = time.Hour
+)
+
+// Manager keeps certificates for a set of domains. Its methods are safe for
+// concurrent use.
+type Manager struct {
+	log       *slog.Logger
+	httpsPort int
+	store     *store
+	slots     chan struct{}
+
+	// issue obtains a new certificate. Attempt counts the consecutive failures
+	// before this one. It is a field so that tests can replace the authority.
+	issue func(ctx context.Context, domain string, attempt int) (*tls.Certificate, error)
+
+	challenges challenges
+
+	mu      sync.RWMutex
+	domains map[string]*domain
+	runCtx  context.Context // non-nil while Run is active
+	wg      sync.WaitGroup
+}
+
+// domain is the state of one managed name. All fields but name and cancel are
+// guarded by mu.
+type domain struct {
+	name   string
+	cancel context.CancelFunc // guarded by Manager.mu; nil until maintenance starts
+
+	mu       sync.RWMutex
+	cert     *tls.Certificate
+	next     time.Time // when to contact the authority next; zero means now
+	failures int
+	lastErr  error
+}
+
+// New validates cfg, prepares the storage directory and loads the certificates
+// already in it. It does not contact the authority; Run does.
+func New(cfg Config) (*Manager, error) {
+	if cfg.StorageDir == "" {
+		return nil, errors.New("autotls: StorageDir is required")
+	}
+	if cfg.HTTPSPort < 0 || cfg.HTTPSPort > 65535 {
+		return nil, fmt.Errorf("autotls: invalid HTTPSPort %d", cfg.HTTPSPort)
+	}
+	if cfg.HTTPSPort == 0 {
+		cfg.HTTPSPort = 443
+	}
+	if cfg.DirectoryURL == "" {
+		cfg.DirectoryURL = acme.LetsEncryptURL
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
+	}
+	st, err := newStore(cfg.StorageDir, cfg.DirectoryURL)
+	if err != nil {
+		return nil, fmt.Errorf("autotls: %w", err)
+	}
+	m := &Manager{
+		log:       cfg.Logger,
+		httpsPort: cfg.HTTPSPort,
+		store:     st,
+		slots:     make(chan struct{}, maxConcurrentIssues),
+		domains:   map[string]*domain{},
+	}
+	iss, err := newIssuer(cfg, st, &m.challenges)
+	if err != nil {
+		return nil, fmt.Errorf("autotls: %w", err)
+	}
+	m.issue = iss.issue
+	if err := m.SetDomains(cfg.Domains); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// SetDomains replaces the set of managed domains without disturbing the ones
+// that stay. If any name is invalid nothing changes. Certificates of removed
+// domains remain on disk and are used again if the domain comes back.
+func (m *Manager) SetDomains(names []string) error {
+	wanted := map[string]bool{}
+	for _, n := range names {
+		name, err := normalize(n)
+		if err != nil {
+			return fmt.Errorf("autotls: %w", err)
+		}
+		wanted[name] = true
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for name, d := range m.domains {
+		if !wanted[name] {
+			if d.cancel != nil {
+				d.cancel()
+			}
+			delete(m.domains, name)
+		}
+	}
+	for name := range wanted {
+		if m.domains[name] != nil {
+			continue
+		}
+		d := &domain{name: name}
+		cert, err := m.store.loadCert(name)
+		if err != nil {
+			m.log.Warn("ignoring unusable stored certificate", "domain", name, "error", err)
+		} else if cert != nil {
+			d.cert, d.next = cert, renewAt(cert)
+		}
+		m.domains[name] = d
+		if m.runCtx != nil {
+			m.startLocked(d)
+		}
+	}
+	return nil
+}
+
+// Run obtains missing certificates and renews old ones until ctx is done. It
+// must be called at most once at a time.
+func (m *Manager) Run(ctx context.Context) {
+	m.mu.Lock()
+	m.runCtx = ctx
+	for _, d := range m.domains {
+		m.startLocked(d)
+	}
+	m.mu.Unlock()
+
+	<-ctx.Done()
+
+	m.mu.Lock()
+	m.runCtx = nil // no new goroutines from here on
+	m.mu.Unlock()
+	m.wg.Wait()
+}
+
+func (m *Manager) startLocked(d *domain) {
+	ctx, cancel := context.WithCancel(m.runCtx)
+	d.cancel = cancel
+	m.wg.Go(func() {
+		defer cancel()
+		m.maintain(ctx, d)
+	})
+}
+
+// maintain keeps one domain's certificate fresh until ctx is done.
+func (m *Manager) maintain(ctx context.Context, d *domain) {
+	for ctx.Err() == nil {
+		d.mu.RLock()
+		next, attempt := d.next, d.failures
+		d.mu.RUnlock()
+
+		if wait := time.Until(next); wait > 0 {
+			select {
+			case <-ctx.Done():
+			case <-time.After(min(wait, maxSleep)):
+			}
+			continue
+		}
+
+		select {
+		case <-ctx.Done():
+			return
+		case m.slots <- struct{}{}:
+		}
+		cert, err := m.issueChecked(ctx, d.name, attempt)
+		<-m.slots
+
+		if err != nil {
+			if ctx.Err() != nil {
+				return // shutting down or domain removed, not a failure
+			}
+			next := time.Now().Add(retryDelay(attempt, err))
+			d.mu.Lock()
+			d.failures++
+			d.lastErr = err
+			d.next = next
+			d.mu.Unlock()
+			m.log.Error("could not obtain certificate", "domain", d.name, "error", err, "next_attempt", next)
+			continue
+		}
+
+		if err := m.store.saveCert(d.name, cert); err != nil {
+			// Still good to serve; the cost is a new certificate after restart.
+			m.log.Error("could not store certificate", "domain", d.name, "error", err)
+		}
+		d.mu.Lock()
+		d.cert, d.next, d.failures, d.lastErr = cert, renewAt(cert), 0, nil
+		d.mu.Unlock()
+		m.log.Info("obtained certificate", "domain", d.name, "expires", cert.Leaf.NotAfter, "renew_at", renewAt(cert))
+	}
+}
+
+func (m *Manager) issueChecked(ctx context.Context, name string, attempt int) (*tls.Certificate, error) {
+	ctx, cancel := context.WithTimeout(ctx, issueTimeout)
+	defer cancel()
+	cert, err := m.issue(ctx, name, attempt)
+	if err != nil {
+		return nil, err
+	}
+	if err := cert.Leaf.VerifyHostname(name); err != nil {
+		return nil, fmt.Errorf("authority returned the wrong certificate: %w", err)
+	}
+	if !time.Now().Before(renewAt(cert)) {
+		// Without this check a clock that is far ahead makes us order
+		// certificates in a tight loop.
+		return nil, fmt.Errorf("new certificate is already due for renewal (expires %s); is the system clock right?", cert.Leaf.NotAfter)
+	}
+	return cert, nil
+}
+
+// renewAt is when a third of the certificate's lifetime remains. Expressing it
+// as a share keeps it right as authorities shorten lifetimes.
+func renewAt(cert *tls.Certificate) time.Time {
+	lifetime := cert.Leaf.NotAfter.Sub(cert.Leaf.NotBefore)
+	return cert.Leaf.NotAfter.Add(-lifetime / 3)
+}
+
+// retryDelay spaces attempts so that a misconfigured domain stays within Let's
+// Encrypt's limit of five failed validations per hour.
+func retryDelay(attempt int, err error) time.Duration {
+	steps := [...]time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute, 30 * time.Minute, time.Hour}
+	delay := steps[min(attempt, len(steps)-1)]
+	if asked, ok := retryAfter(err); ok {
+		delay = max(delay, asked)
+	}
+	return delay
+}
+
+// TLSConfig returns a configuration for the HTTPS listener.
+func (m *Manager) TLSConfig() *tls.Config {
+	return &tls.Config{
+		MinVersion:     tls.VersionTLS12,
+		GetCertificate: m.GetCertificate,
+		NextProtos:     []string{"h2", "http/1.1", acme.ALPNProto},
+	}
+}
+
+// GetCertificate implements tls.Config.GetCertificate. It is exported for
+// callers that build their own tls.Config, which must then also list
+// acme.ALPNProto in NextProtos.
+func (m *Manager) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+	name := strings.ToLower(strings.TrimSuffix(hello.ServerName, "."))
+	if len(hello.SupportedProtos) == 1 && hello.SupportedProtos[0] == acme.ALPNProto {
+		if cert := m.challenges.cert(name); cert != nil {
+			return cert, nil
+		}
+		return nil, fmt.Errorf("autotls: no pending challenge for %q", name)
+	}
+	d := m.lookup(name)
+	if d == nil {
+		return nil, fmt.Errorf("autotls: %q is not a managed domain", name)
+	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if d.cert == nil {
+		return nil, fmt.Errorf("autotls: no certificate for %q yet", name)
+	}
+	return d.cert, nil
+}
+
+func (m *Manager) lookup(name string) *domain {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.domains[name]
+}
+
+// Status describes one managed domain, for the admin API and logs.
+type Status struct {
+	Domain string
+	// NotAfter is when the current certificate expires; zero if there is none.
+	NotAfter time.Time
+	// NextAttempt is when the authority is contacted next, to renew or to retry.
+	// A time in the past means as soon as possible.
+	NextAttempt time.Time
+	// Failures counts failed attempts since the last success, and LastError
+	// describes the latest of them.
+	Failures  int
+	LastError string
+}
+
+// Status returns the state of every managed domain, sorted by name.
+func (m *Manager) Status() []Status {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var out []Status
+	for _, name := range slices.Sorted(maps.Keys(m.domains)) {
+		d := m.domains[name]
+		d.mu.RLock()
+		s := Status{Domain: name, NextAttempt: d.next, Failures: d.failures}
+		if d.cert != nil {
+			s.NotAfter = d.cert.Leaf.NotAfter
+		}
+		if d.lastErr != nil {
+			s.LastError = d.lastErr.Error()
+		}
+		d.mu.RUnlock()
+		out = append(out, s)
+	}
+	return out
+}
+
+// HTTPHandler returns the handler for the plain HTTP listener. It answers the
+// authority's challenges and redirects managed domains to HTTPS. Requests for
+// other hosts go to other, or get 404 if other is nil.
+func (m *Manager) HTTPHandler(other http.Handler) http.Handler {
+	if other == nil {
+		other = http.NotFoundHandler()
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if token, ok := strings.CutPrefix(r.URL.Path, "/.well-known/acme-challenge/"); ok {
+			if response := m.challenges.response(token); response != "" {
+				w.Header().Set("Content-Type", "text/plain")
+				fmt.Fprint(w, response)
+				return
+			}
+		}
+		host := r.Host
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		host = strings.ToLower(strings.TrimSuffix(host, "."))
+		if m.lookup(host) == nil {
+			other.ServeHTTP(w, r)
+			return
+		}
+		if m.httpsPort != 443 {
+			host = fmt.Sprintf("%s:%d", host, m.httpsPort)
+		}
+		uri := r.URL.RequestURI()
+		if !strings.HasPrefix(uri, "/") { // "OPTIONS *"
+			uri = "/"
+		}
+		// 308 rather than 301, so that a POST stays a POST.
+		http.Redirect(w, r, "https://"+host+uri, http.StatusPermanentRedirect)
+	})
+}
+
+func normalize(name string) (string, error) {
+	if strings.Contains(name, "*") {
+		return "", fmt.Errorf("domain %q: wildcard certificates are not supported", name)
+	}
+	if net.ParseIP(name) != nil {
+		return "", fmt.Errorf("domain %q: certificates for IP addresses are not supported", name)
+	}
+	ascii, err := idna.Lookup.ToASCII(strings.TrimSuffix(name, "."))
+	if err != nil {
+		return "", fmt.Errorf("domain %q: %w", name, err)
+	}
+	// The name becomes a file name, so be strict beyond what idna checks.
+	if ascii == "" || len(ascii) > 253 || strings.HasPrefix(ascii, ".") || strings.Contains(ascii, "..") ||
+		strings.Trim(ascii, "abcdefghijklmnopqrstuvwxyz0123456789-.") != "" {
+		return "", fmt.Errorf("domain %q is not a valid host name", name)
+	}
+	return ascii, nil
+}
