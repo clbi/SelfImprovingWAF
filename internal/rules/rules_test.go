@@ -467,6 +467,28 @@ func TestAutoModeNeedsEvidence(t *testing.T) {
 	}
 }
 
+func TestTellsWhenARuleCannotActivateItself(t *testing.T) {
+	x := newFixture(t, AppConfig{Mode: ModeAuto})
+	// One visitor signs up as an administrator before the rule is in force.
+	x.f.examples = append(x.f.examples, Example{ID: "x2", Time: start, Source: "b",
+		Request: parse(httptest.NewRequest("POST", "/orders/1?role=admin", nil))})
+	x.sync()
+	x.now = start.Add(10 * day)
+	x.sync()
+	x.wantState(KindLimits, "quantity", StateActive)
+	x.wantState(KindUnknownField, "", StateProposed)
+	if n := x.Notifications(); len(n) != 0 {
+		t.Errorf("told too early: %+v", n)
+	}
+	x.now = start.Add(15 * day)
+	x.sync()
+	x.sync()
+	want := x.rule(KindUnknownField, "").ID
+	if n := x.Notifications(); len(n) != 1 || n[0].Kind != NotifyWaiting || !slices.Equal(n[0].Rules, []string{want}) {
+		t.Errorf("notifications: %+v", n)
+	}
+}
+
 func TestSwitchingModeKeepsActiveRules(t *testing.T) {
 	x := newFixture(t, AppConfig{Mode: ModeAuto})
 	x.sync()

@@ -39,6 +39,7 @@ These are working assumptions, not owner decisions. They can change.
 
 - **Rules:** the approval mode is set per app and defaults to `approve`. Loosening always needs approval, except for the pause after an update.
 - **Ranges and lengths:** learned limits get 50% headroom, and numbers that look like identifiers get no range, so that ordinary growth is not blocked. A limit is only proposed once it has stopped growing: at least 20 values, and half of all values seen, must have come since it last moved.
+- **Stuck rules:** in `auto` mode, one visitor who sends what a rule should stop can keep it from activating itself. The rule then waits for a person, who is notified when it has waited a week longer than normal.
 - **Cookies:** one rule per cookie covers the whole app, since browsers send the same cookies to every address. It pauses when an address that uses the cookie changes.
 - **Access rules:** a suggested rule allows loopback and private networks unless the app is configured with others.
 - **Stored traffic:** values are masked before they are written to disk, and also when the WAF is unsure. Examples are deleted after a configurable time.

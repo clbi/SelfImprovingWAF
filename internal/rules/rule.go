@@ -58,7 +58,8 @@ type Rule struct {
 	// UpdatedAt is the latest app update that touched the endpoint. Evidence
 	// from before it does not count.
 	UpdatedAt time.Time `json:"app_updated_at,omitzero"`
-	Reminded  bool      `json:"reminded,omitempty"`
+	// Reminded is set when a person has been told that the rule is stuck.
+	Reminded bool `json:"reminded,omitempty"`
 	// Declined is the condition a person last said no to.
 	Declined        *Condition `json:"declined,omitempty"`
 	DeclinedRemoval bool       `json:"declined_removal,omitempty"`

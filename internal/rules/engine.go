@@ -31,6 +31,7 @@ type NotificationKind string
 const (
 	NotifyPaused      NotificationKind = "rules_paused"
 	NotifyStillPaused NotificationKind = "rules_still_paused"
+	NotifyWaiting     NotificationKind = "rules_waiting"
 )
 
 // Notification tells a person about something to look at.
@@ -283,6 +284,7 @@ func (r *entry) retire(now time.Time) error {
 
 func (r *entry) setState(s State, now time.Time) {
 	r.State = s
+	r.Reminded = false
 	r.Trial, r.trial = nil, nil
 	if s == StateProposed || s == StatePaused {
 		r.Trial, r.trial = &Trial{Since: now}, new(counter)
@@ -290,6 +292,9 @@ func (r *entry) setState(s State, now time.Time) {
 }
 
 func (r *entry) setPending(c *Change) {
+	if r.State == StateActive {
+		r.Reminded = false
+	}
 	r.Pending, r.change = c, nil
 	if c != nil {
 		r.change = new(counter)
@@ -350,7 +355,7 @@ func (e *Engine) AppUpdated(u Update) error {
 				// A pending change was based on how the app used to be.
 				r.setPending(nil)
 				r.setState(StatePaused, t.now)
-				r.PausedAt, r.Reminded = t.now, false
+				r.PausedAt = t.now
 				r.log(t.now, ByWAF, "paused")
 				paused = append(paused, id)
 			case StateProposed:
@@ -560,42 +565,70 @@ func relearned(ev Evidence, updated time.Time, cfg AppConfig, now time.Time) boo
 		now.Sub(ev.Since) >= cfg.RelearnPeriod && ev.Sources >= cfg.MinSources
 }
 
+// remind tells once about rules that have been stuck for a long time.
 func remind(t *tx, app string, cfg AppConfig) {
-	var ids []string
-	for id, old := range t.rules {
-		if old.App != app || old.State != StatePaused || old.Reminded || t.now.Sub(old.PausedAt) < cfg.ReminderAfter {
-			continue
+	remindOf := func(kind NotificationKind, message string, stuck func(*Rule) bool) {
+		var ids []string
+		for id, old := range t.rules {
+			if old.App != app || old.Reminded || !stuck(&old.Rule) {
+				continue
+			}
+			r := *old
+			r.Reminded = true
+			t.put(&r)
+			ids = append(ids, id)
 		}
-		r := *old
-		r.Reminded = true
-		t.put(&r)
-		ids = append(ids, id)
+		if len(ids) > 0 {
+			slices.Sort(ids)
+			t.notify(Notification{
+				ID: "n_" + rand.Text(), Time: t.now, App: app, Kind: kind, Rules: ids,
+				Message: fmt.Sprintf(message, len(ids)),
+			})
+		}
 	}
-	if len(ids) > 0 {
-		slices.Sort(ids)
-		t.notify(Notification{
-			ID: "n_" + rand.Text(), Time: t.now, App: app, Kind: NotifyStillPaused, Rules: ids,
-			Message: fmt.Sprintf("%d learned rules are still paused and only log. Approve them to enforce them again, or retire them.", len(ids)),
+	remindOf(NotifyStillPaused, "%d learned rules are still paused and only log. Approve them to enforce them again, or retire them.",
+		func(r *Rule) bool {
+			return r.State == StatePaused && t.now.Sub(r.PausedAt) >= cfg.ReminderAfter
 		})
+	if cfg.Mode != ModeAuto {
+		return
 	}
+	// A single visitor can cause this by sending what the rule should stop, so
+	// a person must get to know.
+	remindOf(NotifyWaiting, "%d rules have enough evidence but do not activate themselves, because they would have blocked some requests, or it could not be determined. Replay them to see which requests, then approve or reject them.",
+		func(r *Rule) bool {
+			trial, ok := awaiting(r)
+			waited := cfg.ShadowQuiet + cfg.ReminderAfter
+			return ok && mature(r, cfg, t.now.Add(-waited)) && t.now.Sub(trial.Since) >= waited
+		})
+}
+
+// awaiting reports whether a rule may activate itself once it has proved
+// itself, and gives the trial it is proving itself in.
+func awaiting(r *Rule) (*Trial, bool) {
+	if !r.Kind.selfActivating() || r.ApprovalOnly {
+		return nil, false
+	}
+	trial := r.Trial
+	if r.State == StateActive && r.Pending != nil && !r.Pending.Loosens {
+		trial = r.Pending.Trial
+	} else if r.State != StateProposed {
+		return nil, false
+	}
+	return trial, trial != nil
+}
+
+// mature reports whether there was enough evidence for the rule at a time.
+func mature(r *Rule, cfg AppConfig, at time.Time) bool {
+	ev := r.Evidence
+	return !ev.Since.IsZero() && !ev.Since.Before(r.UpdatedAt) &&
+		at.Sub(ev.Since) >= cfg.MinObserved && ev.Sources >= cfg.MinSources
 }
 
 // ready reports whether a rule may activate itself, apart from the replay.
 func ready(r *Rule, cfg AppConfig, now time.Time) bool {
-	trial := r.Trial
-	switch {
-	case !r.Kind.selfActivating() || r.ApprovalOnly:
-		return false
-	case r.State == StateProposed:
-	case r.State == StateActive && r.Pending != nil && !r.Pending.Loosens:
-		trial = r.Pending.Trial
-	default:
-		return false
-	}
-	ev := r.Evidence
-	return !ev.Since.IsZero() && !ev.Since.Before(r.UpdatedAt) &&
-		now.Sub(ev.Since) >= cfg.MinObserved && ev.Sources >= cfg.MinSources &&
-		trial != nil && trial.quietSince(now.Add(-cfg.ShadowQuiet))
+	trial, ok := awaiting(r)
+	return ok && mature(r, cfg, now) && trial.quietSince(now.Add(-cfg.ShadowQuiet))
 }
 
 func (e *Engine) activateReady(ctx context.Context, app string, cfg AppConfig) error {
