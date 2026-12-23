@@ -19,6 +19,7 @@ type document struct {
 	assets    []string // scripts and style sheets
 	forms     []Form   // Action is still as written on the page
 	generator string
+	title     string
 }
 
 func parseHTML(body []byte) document {
@@ -56,6 +57,10 @@ func parseHTML(body []byte) document {
 			return slices.ContainsFunc(t.Attr, func(a html.Attribute) bool { return a.Key == name })
 		}
 		switch t.Data {
+		case "title":
+			if d.title == "" && z.Next() == html.TextToken {
+				d.title = strings.TrimSpace(z.Token().Data)
+			}
 		case "base":
 			if base == "" {
 				base = attr("href")

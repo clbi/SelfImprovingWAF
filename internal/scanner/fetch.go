@@ -133,7 +133,8 @@ func headOnly(p string) bool {
 	switch strings.ToLower(path.Ext(p)) {
 	case ".js", ".mjs", ".css", ".map", ".svg":
 		return false
-	case ".sql", ".sqlite3", ".tar", ".tgz", ".rar", ".7z", ".bak", ".iso", ".exe", ".dmg", ".apk",
+	case ".kdb", ".kdbx", ".key", ".pem", ".ppk", ".pfx", ".p12", ".jks", ".keystore",
+		".db", ".sqlite", ".mdb", ".dump", ".sql", ".sqlite3", ".tar", ".tgz", ".rar", ".7z", ".bak", ".iso", ".exe", ".dmg", ".apk",
 		".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".csv":
 		return true
 	}

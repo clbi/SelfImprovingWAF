@@ -82,8 +82,8 @@ func (s *scanSink) RecordFinding(_ context.Context, f scanner.Finding) error {
 	if err := s.forms.record(f); err != nil {
 		return err
 	}
-	if f.Kind == scanner.KindExposed {
-		s.log.Warn("the scanner found a file that should probably not be reachable",
+	if f.Kind == scanner.KindExposed || f.Kind == scanner.KindListing {
+		s.log.Warn("the scanner found something that should probably not be reachable", "kind", f.Kind,
 			"app", f.App, "path", f.Path, "status", f.Status)
 	}
 	return learner.RecordFinding(appmap.Finding{

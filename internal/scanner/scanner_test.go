@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -319,6 +321,63 @@ func TestMissingAddressesThatDoNotAnswer404(t *testing.T) {
 				t.Error("the real page was not found")
 			}
 		})
+	}
+}
+
+func TestExposedFilesAndListings(t *testing.T) {
+	files := t.TempDir()
+	if err := os.WriteFile(filepath.Join(files, "x.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	serve := func(status int, mediaType, body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", mediaType)
+			w.WriteHeader(status)
+			io.WriteString(w, body)
+		}
+	}
+	const binary, page = "application/octet-stream", "text/html; charset=utf-8"
+	answers := map[string]struct {
+		handler http.Handler
+		want    Kind
+	}{
+		"/ftp/passwords.kdbx":  {serve(200, binary, "secret"), KindExposed},
+		"/ftp/coupons.MD.BAK":  {serve(200, binary, "x"), KindExposed},
+		"/ftp/server.key":      {serve(200, "text/plain", "x"), KindExposed},
+		"/ftp/notes~":          {serve(200, "text/plain", "x"), KindExposed},
+		"/ftp/refused.bak":     {serve(403, "text/plain", "x"), KindPage},
+		"/ftp/readme.md":       {serve(200, "text/markdown", "x"), KindPage},
+		"/help/server.key":     {serve(200, page, "What is a key?"), KindPage},
+		"/.env":                {serve(200, "text/plain", "A=b"), KindExposed},
+		"/.htpasswd":           {serve(403, "text/plain", "x"), KindPage},
+		"/ftp":                 {serve(200, page, "<title>listing directory /ftp</title>"), KindListing},
+		"/apache/":             {serve(200, page, "<title>Index of /apache</title>"), KindListing},
+		"/tomcat/":             {serve(200, page, "<title>Directory Listing For [/tomcat/]</title>"), KindListing},
+		"/iis/":                {serve(200, page, "<pre><A HREF=\"/\">[To Parent Directory]</A></pre>"), KindListing},
+		"/go/":                 {http.StripPrefix("/go/", http.FileServer(http.Dir(files))), KindListing},
+		"/words":               {serve(200, page, "<title>Index of words</title>"), KindPage},
+		"/.well-known/things/": {serve(200, page, "<title>Index of /.well-known/things</title>"), KindPage},
+	}
+	mux := http.NewServeMux()
+	var links strings.Builder
+	for p, a := range answers {
+		mux.Handle(p, a.handler)
+		fmt.Fprintf(&links, "<a href=%q>x</a>", p)
+	}
+	mux.HandleFunc("/{$}", serve(200, page, links.String()))
+	a := &app{pages: map[string]string{}, fallback: mux.ServeHTTP}
+	rec, _ := scanOnce(t, a, Config{})
+	got := map[string]Finding{}
+	for _, f := range rec.findings {
+		got[f.Path] = f
+	}
+	for p, a := range answers {
+		if f := got[p]; !f.Visited || f.Kind != a.want {
+			t.Errorf("%s = %+v, want kind %s", p, f, a.want)
+		}
+	}
+	if m := got["/ftp/passwords.kdbx"].Method; m != http.MethodHead {
+		t.Errorf("a password database was read with %s", m)
 	}
 }
 
