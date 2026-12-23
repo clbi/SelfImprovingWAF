@@ -22,6 +22,71 @@ import (
 	"github.com/clbi/SelfImprovingWAF/internal/adminapi"
 )
 
+func TestBlockingAVisitorBehindATrustedProxy(t *testing.T) {
+	plain, admin, dir := freeAddr(t), freeAddr(t), t.TempDir()
+	path := filepath.Join(dir, "waf.yaml")
+	settings := fmt.Sprintf(`
+listen: {http: '%s'}
+admin: {listen: '%s'}
+trusted_proxies: [127.0.0.1]
+data_dir: '%s'
+apps:
+  - {name: shop, domains: [a.test], upstreams: ['%s'], scan: {enabled: false}, protection: {mode: off}}
+`, plain, admin, filepath.Join(dir, "data"), app(t, says("hello")))
+	if err := os.WriteFile(path, []byte(settings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := New(path, "test", io.Discard)
+	if err := s.Reload(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Shutdown(context.Background()) })
+
+	visit := func(visitor string) int {
+		t.Helper()
+		req, _ := http.NewRequest("GET", "http://"+plain+"/", nil)
+		req.Host = "a.test"
+		if visitor != "" {
+			req.Header.Set("X-Forwarded-For", visitor)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	block := func(address string) int {
+		t.Helper()
+		resp, err := http.Post("http://"+admin+"/v1/blocks", "application/json", strings.NewReader(`{"address":"`+address+`"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	if got := block("203.0.113.7"); got != http.StatusCreated {
+		t.Fatalf("blocking gave %d", got)
+	}
+	if got := block("127.0.0.1"); got != http.StatusConflict {
+		t.Errorf("blocking the proxy gave %d", got)
+	}
+	check := func(when string) {
+		t.Helper()
+		for visitor, want := range map[string]int{"203.0.113.7": 403, "203.0.113.8": 200, "203.0.113.7, 203.0.113.8": 200, "": 200} {
+			if got := visit(visitor); got != want {
+				t.Errorf("%s, visitor %q got %d, want %d", when, visitor, got, want)
+			}
+		}
+	}
+	check("at first")
+	if err := s.Reload(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	check("after a reload")
+}
+
 // writeCertificate creates a self-signed certificate for 127.0.0.1.
 func writeCertificate(t *testing.T, certFile, keyFile string) *x509.CertPool {
 	t.Helper()

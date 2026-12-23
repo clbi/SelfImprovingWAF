@@ -24,7 +24,8 @@ const (
 	// AccessRead reads everything but the configuration, whose header settings
 	// can hold credentials for an app. It changes nothing.
 	AccessRead Access = "read"
-	// AccessOperate also decides on rules, starts scans and sends deploy signals.
+	// AccessOperate also decides on rules, blocks addresses, starts scans and
+	// sends deploy signals.
 	AccessOperate Access = "operate"
 	// AccessFull also deletes examples, and reads and replaces the configuration.
 	AccessFull Access = "full"
