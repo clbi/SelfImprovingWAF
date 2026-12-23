@@ -10,7 +10,15 @@ go test -tags e2e -count=1 ./e2e
 Set `WAF_IMAGE` to test an image with another name.
 
 - **Visitors** come from different loopback addresses, `127.0.1.1` and up, because the WAF only trusts what several independent sources do. That is why the WAF's container shares the network of the machine.
-- **Times** such as how often the scanner looks for an update are much shorter than the defaults. See `configuration` in `e2e_test.go`.
+- **Times** such as how often the scanner looks for an update are much shorter than the defaults. See `startWAF` in `harness_test.go`.
+- **HTTPS** uses [Pebble](https://github.com/letsencrypt/pebble), a small certificate authority that runs on this machine. It is built from source on every run.
+
+| Test | What it covers |
+| --- | --- |
+| `TestWAF` | Known attacks, scanning, proposals, approval, restart, stored secrets, update and relearning |
+| `TestAutoApproval` | Rules that activate themselves |
+| `TestHTTPS` | Certificate, redirect from HTTP, and restart |
+| `TestBehindProxy` | Trusted proxies, and visitors who fake their address |
 
 ## Test another app
 

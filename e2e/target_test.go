@@ -31,6 +31,9 @@ type app struct {
 	// Reject names fields whose limits a person would turn down, because the
 	// values are random.
 	Reject []string
+	// Secrets are parts of passwords and tokens that visitors send, and that
+	// the WAF must never store.
+	Secrets []string
 }
 
 // attack is a request that does harm when nothing protects the app.

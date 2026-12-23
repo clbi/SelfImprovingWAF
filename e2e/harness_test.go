@@ -8,9 +8,12 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"mime/multipart"
 	"net"
 	"net/http"
@@ -24,9 +27,6 @@ import (
 	"testing"
 	"time"
 )
-
-// domain is the app's public name. It is never looked up.
-const domain = "app.test"
 
 func docker(t *testing.T, args ...string) string {
 	t.Helper()
@@ -122,24 +122,58 @@ func (b *backend) run(t *testing.T, image string) {
 // waf is the running WAF. It shares the network of this machine, so that
 // visitors can have different loopback addresses.
 type waf struct {
-	id      string
-	address string // for visitors
-	admin   string // for the admin API
+	id     string
+	domain string // the app's public name, which is never looked up
+	http   string // address for visitors
+	https  string // the same, with TLS
+	admin  string // address of the admin API
+	// roots makes visitors use HTTPS, and is what they trust.
+	roots *x509.CertPool
 }
 
-func startWAF(t *testing.T, upstream string) *waf {
+// settings are what a test adds to the WAF's configuration.
+type settings struct {
+	Domain string // app.test when empty
+	HTTP   string // address for plain HTTP, any free one when empty
+	Global string // YAML at the top level
+	App    string // YAML for the app, on one or more lines without indentation
+	// Files are put next to the configuration, in /etc/waf.
+	Files map[string][]byte
+}
+
+// startWAF runs the WAF with times that are much shorter than normal, so that
+// the test does not have to wait for days.
+func startWAF(t *testing.T, upstream string, s settings) *waf {
 	t.Helper()
-	w := &waf{address: freeAddress(t), admin: freeAddress(t)}
-	dir := t.TempDir()
-	config := strings.NewReplacer(
-		"LISTEN", w.address, "ADMIN", w.admin, "DOMAIN", domain, "UPSTREAM", upstream,
-	).Replace(configuration)
+	w := &waf{
+		domain: cmp.Or(s.Domain, "app.test"),
+		http:   cmp.Or(s.HTTP, freeAddress(t)), https: freeAddress(t), admin: freeAddress(t),
+	}
+	config := fmt.Sprintf(`
+listen: {http: "%s", https: "%s"}
+admin: {listen: "%s"}
+rule_interval: 200ms
+%s
+apps:
+  - name: app
+    domains: ["%s"]
+    upstreams: ["http://%s"]
+    scan: {check_interval: 2s, request_interval: 5ms, confirm_delay: 500ms}
+    learning: {min_sources: 3, min_requests: 5}
+    %s
+`, w.http, w.https, w.admin, s.Global, w.domain, upstream, strings.ReplaceAll(s.App, "\n", "\n    "))
+
 	// The WAF runs as another user in its container.
+	dir := t.TempDir()
 	if err := os.Chmod(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "waf.yaml"), []byte(config), 0o644); err != nil {
-		t.Fatal(err)
+	files := map[string][]byte{"waf.yaml": []byte(config)}
+	maps.Copy(files, s.Files)
+	for name, data := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	w.id = container(t, "--network", "host", "--volume", dir+":/etc/waf:ro",
 		cmp.Or(os.Getenv("WAF_IMAGE"), "waf"))
@@ -148,11 +182,26 @@ func startWAF(t *testing.T, upstream string) *waf {
 			t.Logf("log of the WAF:\n%s", w.log(t))
 		}
 	})
+	w.waitUntilReady(t)
+	return w
+}
+
+func (w *waf) waitUntilReady(t *testing.T) {
+	t.Helper()
 	eventually(t, 20*time.Second, func() error {
 		_, err := w.call(http.MethodGet, "/v1/status", nil, nil)
 		return err
 	})
-	return w
+}
+
+// restart stops the WAF with the given signal and starts it again, with the
+// data it has stored.
+func (w *waf) restart(t *testing.T, signal string) {
+	t.Helper()
+	docker(t, "kill", "--signal", signal, w.id)
+	docker(t, "wait", w.id)
+	docker(t, "start", w.id)
+	w.waitUntilReady(t)
 }
 
 func (w *waf) log(t *testing.T) string {
@@ -215,7 +264,9 @@ type visitor struct {
 	client *http.Client
 	base   string
 	token  string // sent as a bearer token when set
-	serial int64  // different for every visitor in a test run
+	// forwardedFor is sent as X-Forwarded-For when set.
+	forwardedFor string
+	serial       int64 // different for every visitor in a test run
 }
 
 var visitors atomic.Int64
@@ -224,14 +275,22 @@ var visitors atomic.Int64
 // loopback address as a source of its own.
 func (w *waf) visitor(n int) *visitor {
 	dialer := &net.Dialer{LocalAddr: &net.TCPAddr{IP: net.IPv4(127, 0, 1, byte(n))}}
+	scheme, address := "http://", w.http
+	if w.roots != nil {
+		scheme, address = "https://", w.https
+	}
 	return &visitor{
-		base:   "http://" + domain,
+		base:   scheme + w.domain,
 		serial: visitors.Add(1),
 		client: &http.Client{
 			Timeout: 30 * time.Second,
-			Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return dialer.DialContext(ctx, "tcp", w.address)
-			}},
+			Transport: &http.Transport{
+				ForceAttemptHTTP2: true,
+				TLSClientConfig:   &tls.Config{RootCAs: w.roots},
+				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+					return dialer.DialContext(ctx, "tcp", address)
+				},
+			},
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
@@ -253,6 +312,9 @@ func (v *visitor) do(t *testing.T, method, path, contentType string, body []byte
 	if v.token != "" {
 		req.Header.Set("Authorization", "Bearer "+v.token)
 		req.Header.Set("Cookie", "language=sv_SE; token="+v.token)
+	}
+	if v.forwardedFor != "" {
+		req.Header.Set("X-Forwarded-For", v.forwardedFor)
 	}
 	res, err := v.client.Do(req)
 	if err != nil {
