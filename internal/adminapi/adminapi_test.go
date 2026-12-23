@@ -750,6 +750,22 @@ func TestServe(t *testing.T) {
 	}
 }
 
+func TestStatusShowsTheClient(t *testing.T) {
+	type status struct {
+		Client struct{ Name, Access string }
+	}
+	if c := decode[status](t, setup(t, Config{}).do("GET", "/v1/status", "")).Client; c.Name != "local" || c.Access != "full" {
+		t.Errorf("without a token: %+v", c)
+	}
+	for _, access := range accessLevels {
+		fx := setup(t, Config{Clients: []Client{{Name: "soc", Token: testToken, Access: access}}})
+		w := fx.do("GET", "/v1/status", "", "Authorization", "Bearer "+testToken)
+		if c := decode[status](t, w).Client; c.Name != "soc" || c.Access != string(access) {
+			t.Errorf("%s: %+v", access, c)
+		}
+	}
+}
+
 func TestWhoDecided(t *testing.T) {
 	fx := setup(t, Config{Clients: []Client{{Name: "soc", Token: testToken, Access: AccessOperate}}})
 	token := []string{"Authorization", "Bearer " + testToken}
