@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"sync"
 
+	"github.com/clbi/SelfImprovingWAF/internal/autotls"
 	"github.com/clbi/SelfImprovingWAF/internal/config"
 	"github.com/clbi/SelfImprovingWAF/internal/proxy"
 	"github.com/clbi/SelfImprovingWAF/internal/upstream"
@@ -16,7 +18,9 @@ import (
 // runtime is everything that is built from one configuration. It counts the
 // requests that use it, so that what they need stays open until they are done.
 type runtime struct {
-	handler http.Handler
+	handler http.Handler     // for HTTPS, and for domains without it
+	plain   http.Handler     // for plain HTTP, where domains with HTTPS redirect
+	tls     *autotls.Manager // nil when no domain has HTTPS
 	log     *slog.Logger
 
 	onRetired []func() error // background work, stopped as soon as it is replaced
@@ -68,7 +72,8 @@ func (rt *runtime) run(closers []func() error) {
 	}
 }
 
-func build(cfg *config.Config, log *slog.Logger) (*runtime, error) {
+// build prepares cfg without affecting previous, which is nil the first time.
+func build(cfg *config.Config, log *slog.Logger, previous *runtime) (*runtime, error) {
 	rt := &runtime{log: log}
 	byDomain := map[string]http.Handler{}
 	var errs []error
@@ -82,12 +87,44 @@ func build(cfg *config.Config, log *slog.Logger) (*runtime, error) {
 			byDomain[d] = handler
 		}
 	}
+	if err := rt.buildTLS(cfg, previous); err != nil {
+		errs = append(errs, err)
+	}
 	if len(errs) > 0 {
 		rt.retire()
 		return nil, errors.Join(errs...)
 	}
 	rt.handler = proxy.NewRouter(byDomain)
+	rt.plain = rt.handler
+	if rt.tls != nil {
+		rt.plain = rt.tls.HTTPHandler(rt.handler)
+	}
 	return rt, nil
+}
+
+func (rt *runtime) buildTLS(cfg *config.Config, previous *runtime) error {
+	domains := cfg.HTTPSDomains()
+	if len(domains) == 0 {
+		return nil
+	}
+	settings := autotls.Config{
+		Domains:      domains,
+		StorageDir:   filepath.Join(cfg.DataDir, "tls"),
+		Email:        cfg.TLS.Email,
+		DirectoryURL: cfg.TLS.DirectoryURL,
+		CAFile:       cfg.TLS.CAFile,
+		Logger:       rt.log,
+	}
+	if previous != nil {
+		settings.Previous = previous.tls
+	}
+	manager, err := autotls.New(settings)
+	if err != nil {
+		return err
+	}
+	rt.tls = manager
+	rt.onRetired = append(rt.onRetired, func() error { manager.Close(); return nil })
+	return nil
 }
 
 func (rt *runtime) buildApp(app config.App, log *slog.Logger) (http.Handler, error) {

@@ -17,5 +17,5 @@ COPY --from=build --chown=65532:65532 /out/data /data
 COPY --from=build --chown=65532:65532 /out/tmp /tmp
 USER 65532:65532
 VOLUME /data
-EXPOSE 80
+EXPOSE 80 443
 ENTRYPOINT ["/waf"]

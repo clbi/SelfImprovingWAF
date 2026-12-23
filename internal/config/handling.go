@@ -147,6 +147,7 @@ func (a App) validateHandling() []error {
 			errs = append(errs, err)
 		}
 	}
+	errs = append(errs, a.Scan.validate()...)
 	if _, err := web.NewRedirects(a.RedirectRules()); err != nil {
 		errs = append(errs, err)
 	}

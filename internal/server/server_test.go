@@ -1,11 +1,19 @@
 package server
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"log/slog"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -16,23 +24,38 @@ import (
 	"testing"
 	"time"
 
+	"github.com/clbi/SelfImprovingWAF/internal/autotls"
 	"github.com/clbi/SelfImprovingWAF/internal/config"
 )
 
 func configFor(t *testing.T, addr, upstream string) *config.Config {
 	t.Helper()
-	return parse(t, addr, "upstreams: ['"+upstream+"']")
+	return parse(t, addr, "upstreams: ['"+upstream+"'], scan: {enabled: false}")
 }
 
 // parse returns a configuration with one app that has the given settings.
 func parse(t *testing.T, addr, settings string) *config.Config {
 	t.Helper()
 	cfg, err := config.Parse(fmt.Appendf(nil,
-		"listen: {http: '%s'}\napps:\n  - {name: a, domains: [a.test], %s}\n", addr, settings))
+		"listen: {http: '%s'}\ndata_dir: '%s'\napps:\n  - {name: a, domains: [a.test], %s}\n", addr, dataDir, settings))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return cfg
+}
+
+// dataDir is shared, because it cannot change while a server runs.
+var dataDir string
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "waf-server-test")
+	if err != nil {
+		panic(err)
+	}
+	dataDir = dir
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
 }
 
 func app(t *testing.T, h http.HandlerFunc) string {
@@ -175,7 +198,7 @@ func TestAppFeaturesWorkTogether(t *testing.T) {
 		io.WriteString(w, r.Header.Get("X-Added")+page)
 	})
 	addr := freeAddr(t)
-	start(t, parse(t, addr, "upstreams: ['"+backend+"'], compress: true, "+
+	start(t, parse(t, addr, "upstreams: ['"+backend+"'], scan: {enabled: false}, compress: true, "+
 		"redirects: [{from: /old, to: /new}], "+
 		"headers: {request: {set: {X-Added: yes-}}, response: {remove: [Server]}}"))
 
@@ -246,4 +269,143 @@ func TestRuntimeClosesAfterItsLastRequest(t *testing.T) {
 	if !closed {
 		t.Error("not closed after the last request")
 	}
+}
+
+func TestAppIsScannedWithItsPublicHost(t *testing.T) {
+	hosts := make(chan string, 1)
+	backend := app(t, func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case hosts <- r.Host:
+		default:
+		}
+	})
+	start(t, parse(t, freeAddr(t), "upstreams: ['"+backend+"'], scan: {request_interval: 1ms}"))
+	select {
+	case host := <-hosts:
+		if host != "a.test" {
+			t.Errorf("scanned with host %q", host)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("the app was never scanned")
+	}
+}
+
+func TestLiveLoggerFollowsReloads(t *testing.T) {
+	var out bytes.Buffer
+	s := New(&out)
+	log := s.liveLogger().With("part", "scanner")
+	use := func(level string) {
+		s.current.Store(&runtime{log: newLogger(config.Log{Level: level, Format: "json"}, &out)})
+	}
+	use("error")
+	log.Info("hidden")
+	use("info")
+	log.Info("shown")
+	if got := out.String(); strings.Contains(got, "hidden") || !strings.Contains(got, "shown") || !strings.Contains(got, `"part":"scanner"`) {
+		t.Errorf("log = %s", got)
+	}
+}
+
+func TestHTTPSIsServedAndHTTPRedirects(t *testing.T) {
+	const domain, authority = "a.example.com", "https://127.0.0.1:1/directory"
+	backend := app(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, r.Header.Get("X-Forwarded-Proto"))
+	})
+	dir := t.TempDir()
+	roots := storeCertificate(t, dir, domain, authority)
+	plain, secure := freeAddr(t), freeAddr(t)
+	settings := func(app string) *config.Config {
+		cfg, err := config.Parse(fmt.Appendf(nil, "listen: {http: '%s', https: '%s'}\ndata_dir: '%s'\ntls: {directory_url: '%s'}\n"+
+			"apps:\n  - {name: a, domains: [%s, a.test], upstreams: ['%s'], scan: {enabled: false}, %s}\n",
+			plain, secure, dir, authority, domain, backend, app))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	s := start(t, settings("compress: false"))
+
+	client := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Transport:     &http.Transport{TLSClientConfig: &tls.Config{ServerName: domain, RootCAs: roots}, DisableKeepAlives: true},
+	}
+	ask := func(url, host string) (int, string, error) {
+		req, _ := http.NewRequest("GET", url, nil)
+		req.Host = host
+		resp, err := client.Do(req)
+		if err != nil {
+			return 0, "", err
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(body) + resp.Header.Get("Location"), err
+	}
+
+	for round := range 2 { // before and after a reload
+		if code, body, err := ask("https://"+secure, domain); err != nil || code != 200 || body != "https" {
+			t.Errorf("round %d: HTTPS gave %d %q %v", round, code, body, err)
+		}
+		if code, body, err := ask("http://"+plain+"/x?y=1", domain); err != nil || code != 308 || !strings.Contains(body, "https://"+domain+"/x?y=1") {
+			t.Errorf("round %d: HTTP gave %d %q %v", round, code, body, err)
+		}
+		if code, body, err := ask("http://"+plain, "a.test"); err != nil || code != 200 || body != "http" {
+			t.Errorf("round %d: a domain without HTTPS gave %d %q %v", round, code, body, err)
+		}
+		if err := s.Apply(settings("compress: true")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := s.Apply(settings("https: false")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ask("https://"+secure, domain); err == nil {
+		t.Error("HTTPS still answers after it was turned off")
+	}
+	if code, body, err := ask("http://"+plain, domain); err != nil || code != 200 || body != "http" {
+		t.Errorf("HTTP gave %d %q %v after HTTPS was turned off", code, body, err)
+	}
+}
+
+// storeCertificate puts a self-signed certificate where autotls looks for it.
+func storeCertificate(t *testing.T, dataDir, domain, authority string) *x509.CertPool {
+	t.Helper()
+	m, err := autotls.New(autotls.Config{Domains: []string{domain}, StorageDir: filepath.Join(dataDir, "tls"), DirectoryURL: authority})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Close()
+	dirs, _ := filepath.Glob(filepath.Join(dataDir, "tls", "*", "certs"))
+	if len(dirs) != 1 {
+		t.Fatalf("certificate directories = %v", dirs)
+	}
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1), DNSNames: []string{domain}, IsCA: true, BasicConstraintsValid: true,
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(80 * 24 * time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := append(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}),
+		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})...)
+	if err := os.WriteFile(filepath.Join(dirs[0], domain+".pem"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(cert)
+	return pool
 }
