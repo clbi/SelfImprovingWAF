@@ -77,13 +77,14 @@ func eventually(t *testing.T, limit time.Duration, check func() error) {
 
 // backend is the protected app, which keeps its address when it is updated.
 type backend struct {
+	t       *testing.T // the whole test, which the containers live as long as
 	address string
 	id      string
 }
 
 func startApp(t *testing.T) *backend {
 	t.Helper()
-	b := &backend{address: freeAddress(t)}
+	b := &backend{t: t, address: freeAddress(t)}
 	b.run(t, target.Image)
 	return b
 }
@@ -97,7 +98,14 @@ func (b *backend) update(t *testing.T) {
 
 func (b *backend) run(t *testing.T, image string) {
 	t.Helper()
-	b.id = container(t, "--publish", fmt.Sprintf("%s:%d", b.address, target.Port), image)
+	id := container(b.t, "--publish", fmt.Sprintf("%s:%d", b.address, target.Port), image)
+	b.id = id
+	b.t.Cleanup(func() {
+		if b.t.Failed() {
+			out, _ := exec.Command("docker", "logs", "--tail", "30", id).CombinedOutput()
+			b.t.Logf("log of the app:\n%s", out)
+		}
+	})
 	eventually(t, time.Minute, func() error {
 		res, err := http.Get("http://" + b.address + target.Ready)
 		if err != nil {
