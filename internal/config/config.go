@@ -13,12 +13,15 @@ import (
 	"strings"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/clbi/SelfImprovingWAF/internal/adminapi"
 )
 
 // Config is the whole configuration file.
 type Config struct {
 	Listen Listen `yaml:"listen"`
 	TLS    TLS    `yaml:"tls"`
+	Admin  Admin  `yaml:"admin"`
 	Log    Log    `yaml:"log"`
 	// DataDir holds everything the WAF needs to remember. It must survive
 	// restarts. The default is /data. Changing it needs a restart.
@@ -114,6 +117,9 @@ func (c *Config) normalize() {
 	if c.Listen.HTTPS == "" {
 		c.Listen.HTTPS = ":443"
 	}
+	if c.Admin.Listen == "" {
+		c.Admin.Listen = adminapi.DefaultListen
+	}
 	if c.Log.Level == "" {
 		c.Log.Level = "info"
 	}
@@ -143,6 +149,9 @@ func (c *Config) validate() error {
 	}
 	if c.Listen.HTTP == c.Listen.HTTPS {
 		fail("listen: http and https need different addresses")
+	}
+	for _, err := range c.validateAdmin() {
+		fail("%w", err)
 	}
 	if u := c.TLS.DirectoryURL; u != "" && !strings.HasPrefix(u, "https://") {
 		fail("tls.directory_url: %q is not an https address", u)

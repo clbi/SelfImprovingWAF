@@ -20,6 +20,7 @@ import (
 type runtime struct {
 	handler http.Handler     // for HTTPS, and for domains without it
 	plain   http.Handler     // for plain HTTP, where domains with HTTPS redirect
+	admin   http.Handler     // nil when the admin API is turned off
 	tls     *autotls.Manager // nil when no domain has HTTPS
 	log     *slog.Logger
 

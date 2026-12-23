@@ -58,6 +58,9 @@ func TestParseRejects(t *testing.T) {
 		"bad scan path":    {"apps:\n  - {name: a, domains: [a.test], upstreams: ['http://a'], scan: {exclude_paths: [admin]}}", "scan.exclude_paths"},
 		"same addresses":   {"listen: {http: ':80', https: ':80'}\napps:\n" + ok, "different addresses"},
 		"https wildcard":   {"apps:\n  - {name: a, domains: ['*.example.com'], upstreams: ['http://a'], https: true}", "cannot get a certificate"},
+		"open admin api":   {"admin: {listen: ':9180'}\napps:\n" + ok, "token"},
+		"plain token":      {"admin: {token: hunter2}\napps:\n" + ok, "{file: PATH}"},
+		"admin address":    {"admin: {listen: ':80', token: {env: X}}\napps:\n" + ok, "admin.listen"},
 		"bad level":        {"log: {level: loud}\napps:\n" + ok, "log.level"},
 		"bad address":      {"listen: {http: '80'}\napps:\n" + ok, "listen.http"},
 	}

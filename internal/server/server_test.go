@@ -37,7 +37,7 @@ func configFor(t *testing.T, addr, upstream string) *config.Config {
 func parse(t *testing.T, addr, settings string) *config.Config {
 	t.Helper()
 	cfg, err := config.Parse(fmt.Appendf(nil,
-		"listen: {http: '%s'}\ndata_dir: '%s'\napps:\n  - {name: a, domains: [a.test], %s}\n", addr, dataDir, settings))
+		"listen: {http: '%s'}\nadmin: {enabled: false}\ndata_dir: '%s'\napps:\n  - {name: a, domains: [a.test], %s}\n", addr, dataDir, settings))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,8 +82,8 @@ func freeAddr(t *testing.T) string {
 
 func start(t *testing.T, cfg *config.Config) *Server {
 	t.Helper()
-	s := New(io.Discard)
-	if err := s.Apply(cfg); err != nil {
+	s := New("unused", "test", io.Discard)
+	if err := s.apply(cfg); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -137,7 +137,7 @@ func TestReloadUnderLoadLosesNoRequests(t *testing.T) {
 		})
 	}
 	for i := range 50 {
-		if err := s.Apply(configFor(t, addr, []string{one, two}[i%2])); err != nil {
+		if err := s.apply(configFor(t, addr, []string{one, two}[i%2])); err != nil {
 			t.Error(err)
 		}
 		time.Sleep(2 * time.Millisecond)
@@ -162,7 +162,7 @@ func TestRequestInProgressSurvivesReloadToAnotherAddress(t *testing.T) {
 		result <- fmt.Sprint(body, err)
 	}()
 	<-started
-	if err := s.Apply(configFor(t, newAddr, app(t, says("new")))); err != nil {
+	if err := s.apply(configFor(t, newAddr, app(t, says("new")))); err != nil {
 		t.Fatal(err)
 	}
 	if body, err := get(http.DefaultClient, newAddr); err != nil || body != "new" {
@@ -182,11 +182,11 @@ func TestFailedApplyKeepsServing(t *testing.T) {
 	defer busy.Close()
 	addr := freeAddr(t)
 	s := start(t, configFor(t, addr, app(t, says("one"))))
-	if err := s.Apply(configFor(t, busy.Addr().String(), app(t, says("two")))); err == nil {
-		t.Fatal("Apply succeeded on an address in use")
+	if err := s.apply(configFor(t, busy.Addr().String(), app(t, says("two")))); err == nil {
+		t.Fatal("apply succeeded on an address in use")
 	}
 	if body, err := get(http.DefaultClient, addr); err != nil || body != "one" {
-		t.Errorf("got %q, %v after a failed Apply", body, err)
+		t.Errorf("got %q, %v after a failed apply", body, err)
 	}
 }
 
@@ -244,7 +244,7 @@ func TestStaticAppIsServedAndReplaced(t *testing.T) {
 	if body, err := get(http.DefaultClient, addr); err != nil || body != "one" {
 		t.Errorf("got %q, %v", body, err)
 	}
-	if err := s.Apply(site("two")); err != nil {
+	if err := s.apply(site("two")); err != nil {
 		t.Fatal(err)
 	}
 	if body, err := get(http.DefaultClient, addr); err != nil || body != "two" {
@@ -292,7 +292,7 @@ func TestAppIsScannedWithItsPublicHost(t *testing.T) {
 
 func TestLiveLoggerFollowsReloads(t *testing.T) {
 	var out bytes.Buffer
-	s := New(&out)
+	s := New("unused", "test", &out)
 	log := s.liveLogger().With("part", "scanner")
 	use := func(level string) {
 		s.current.Store(&runtime{log: newLogger(config.Log{Level: level, Format: "json"}, &out)})
@@ -315,7 +315,7 @@ func TestHTTPSIsServedAndHTTPRedirects(t *testing.T) {
 	roots := storeCertificate(t, dir, domain, authority)
 	plain, secure := freeAddr(t), freeAddr(t)
 	settings := func(app string) *config.Config {
-		cfg, err := config.Parse(fmt.Appendf(nil, "listen: {http: '%s', https: '%s'}\ndata_dir: '%s'\ntls: {directory_url: '%s'}\n"+
+		cfg, err := config.Parse(fmt.Appendf(nil, "listen: {http: '%s', https: '%s'}\nadmin: {enabled: false}\ndata_dir: '%s'\ntls: {directory_url: '%s'}\n"+
 			"apps:\n  - {name: a, domains: [%s, a.test], upstreams: ['%s'], scan: {enabled: false}, %s}\n",
 			plain, secure, dir, authority, domain, backend, app))
 		if err != nil {
@@ -351,12 +351,12 @@ func TestHTTPSIsServedAndHTTPRedirects(t *testing.T) {
 		if code, body, err := ask("http://"+plain, "a.test"); err != nil || code != 200 || body != "http" {
 			t.Errorf("round %d: a domain without HTTPS gave %d %q %v", round, code, body, err)
 		}
-		if err := s.Apply(settings("compress: true")); err != nil {
+		if err := s.apply(settings("compress: true")); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	if err := s.Apply(settings("https: false")); err != nil {
+	if err := s.apply(settings("https: false")); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := ask("https://"+secure, domain); err == nil {
@@ -408,4 +408,73 @@ func storeCertificate(t *testing.T, dataDir, domain, authority string) *x509.Cer
 	pool := x509.NewCertPool()
 	pool.AddCert(cert)
 	return pool
+}
+
+func TestAdminAPIReadsAndReplacesTheConfiguration(t *testing.T) {
+	plain, admin := freeAddr(t), freeAddr(t)
+	settings := func(backend string) string {
+		return fmt.Sprintf("listen: {http: '%s'}\nadmin: {listen: '%s'}\ndata_dir: '%s'\n"+
+			"apps:\n  - {name: a, domains: [a.test], upstreams: ['%s'], scan: {enabled: false}}\n", plain, admin, dataDir, backend)
+	}
+	one, two := settings(app(t, says("one"))), settings(app(t, says("two")))
+	path := filepath.Join(t.TempDir(), "waf.yaml")
+	if err := os.WriteFile(path, []byte(one), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := New(path, "v-test", io.Discard)
+	if err := s.Reload(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Shutdown(context.Background()) })
+
+	ask := func(method, path, etag, body string) (*http.Response, string) {
+		t.Helper()
+		req, _ := http.NewRequest(method, "http://"+admin+path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/yaml")
+		if etag != "" {
+			req.Header.Set("If-Match", etag)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		content, _ := io.ReadAll(resp.Body)
+		return resp, string(content)
+	}
+	if resp, body := ask("GET", "/v1/status", "", ""); resp.StatusCode != 200 || !strings.Contains(body, "v-test") || !strings.Contains(body, "a.test") {
+		t.Errorf("status gave %d %s", resp.StatusCode, body)
+	}
+	resp, body := ask("GET", "/v1/config", "", "")
+	if resp.StatusCode != 200 || body != one {
+		t.Fatalf("config gave %d %s", resp.StatusCode, body)
+	}
+	etag := resp.Header.Get("ETag")
+	if resp, _ := ask("PUT", "/v1/config", etag, "apps: []"); resp.StatusCode != http.StatusUnprocessableEntity {
+		t.Errorf("an invalid configuration gave %d", resp.StatusCode)
+	}
+	if body, err := get(http.DefaultClient, plain); err != nil || body != "one" {
+		t.Errorf("got %q, %v after an invalid configuration", body, err)
+	}
+	if resp, body := ask("PUT", "/v1/config", etag, two); resp.StatusCode != 200 {
+		t.Fatalf("PUT gave %d %s", resp.StatusCode, body)
+	}
+	if body, err := get(http.DefaultClient, plain); err != nil || body != "two" {
+		t.Errorf("got %q, %v after a new configuration", body, err)
+	}
+	if resp, body := ask("GET", "/v1/status", "", ""); resp.StatusCode != 200 {
+		t.Errorf("status gave %d %s after a new configuration", resp.StatusCode, body)
+	}
+
+	// The API is never reachable on an app's address.
+	req, _ := http.NewRequest("GET", "http://"+plain+"/v1/status", nil)
+	req.Host = "localhost"
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusMisdirectedRequest {
+		t.Errorf("the app's address gave %d for an admin path", resp.StatusCode)
+	}
 }

@@ -2,7 +2,7 @@
 
 Lets a person and other programs read the map, decide on rules and change settings while the WAF runs. Terms are defined in [CONTEXT.md](../CONTEXT.md).
 
-The package `internal/adminapi` implements everything below. It is not connected to the running WAF yet.
+The package `internal/adminapi` implements everything below. The map, examples, findings, rules and notifications are not connected to the running WAF yet.
 
 ## Access
 
@@ -19,6 +19,15 @@ curl http://localhost:9180/v1/status
 curl -X POST -H 'Content-Type: application/json' -d '{"version": 3}' \
   http://localhost:9180/v1/apps/shop/rules/RULE_ID/approve
 ```
+
+The container has no `curl`, but the WAF can call its own API. It finds the address and the token in the configuration:
+
+```sh
+docker exec waf /waf api /v1/status
+docker exec waf /waf api -X POST -d '{"version": 3}' /v1/apps/shop/rules/RULE_ID/approve
+```
+
+`-d @-` reads the body from standard input, `-H` adds a header and `-i` shows the answer's headers.
 
 ## Common behaviour
 
