@@ -2,71 +2,47 @@
 package proxy
 
 import (
-	"context"
 	"errors"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httputil"
-	"net/url"
 	"strings"
-	"time"
+
+	"github.com/clbi/SelfImprovingWAF/internal/upstream"
 )
 
-// Upstream forwards requests to one application server.
-type Upstream struct {
-	proxy     *httputil.ReverseProxy
-	transport *http.Transport
-}
-
-// NewUpstream returns a handler that forwards to target. The Host header is
-// passed on unchanged. X-Forwarded-* headers from the client are replaced, so
-// that a client cannot fake its address.
-func NewUpstream(target *url.URL, log *slog.Logger) *Upstream {
-	transport := &http.Transport{
-		// Proxy is left out on purpose: HTTP_PROXY must not redirect app traffic.
-		DialContext:           (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		TLSHandshakeTimeout:   5 * time.Second,
-		ExpectContinueTimeout: time.Second,
-		IdleConnTimeout:       90 * time.Second,
-		MaxIdleConns:          256,
-		MaxIdleConnsPerHost:   64,
-		ForceAttemptHTTP2:     true,
-		// The client and the app negotiate compression themselves.
-		DisableCompression: true,
-	}
-	return &Upstream{
-		transport: transport,
-		proxy: &httputil.ReverseProxy{
-			Transport: transport,
-			Rewrite: func(r *httputil.ProxyRequest) {
-				r.SetURL(target)
-				r.Out.Host = r.In.Host
-				r.SetXForwarded()
-			},
-			ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelWarn),
-			ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-				if r.Context().Err() != nil {
-					// The client went away, so nobody reads the answer.
-					w.WriteHeader(499)
-					return
-				}
-				log.Error("upstream request failed", "upstream", target.Host, "error", err)
-				status := http.StatusBadGateway
-				var timeout net.Error
-				if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &timeout) && timeout.Timeout() {
-					status = http.StatusGatewayTimeout
-				}
-				http.Error(w, http.StatusText(status), status)
-			},
+// New returns a handler that forwards requests through transport, which decides
+// which upstream each one goes to. The Host header is passed on unchanged.
+// X-Forwarded-* headers from the client are replaced, so that a client cannot
+// fake its address.
+func New(transport http.RoundTripper, log *slog.Logger) http.Handler {
+	return &httputil.ReverseProxy{
+		Transport: transport,
+		Rewrite: func(r *httputil.ProxyRequest) {
+			r.Out.Host = r.In.Host
+			r.SetXForwarded()
+		},
+		ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelWarn),
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			if r.Context().Err() != nil {
+				// The client went away, so nobody reads the answer.
+				w.WriteHeader(499)
+				return
+			}
+			log.Error("upstream request failed", "error", err)
+			status := http.StatusBadGateway
+			var netErr net.Error
+			switch {
+			case errors.Is(err, upstream.ErrNoUpstream):
+				status = http.StatusServiceUnavailable
+			case errors.As(err, &netErr) && netErr.Timeout():
+				status = http.StatusGatewayTimeout
+			}
+			http.Error(w, http.StatusText(status), status)
 		},
 	}
 }
-
-func (u *Upstream) ServeHTTP(w http.ResponseWriter, r *http.Request) { u.proxy.ServeHTTP(w, r) }
-
-// Close drops idle connections. Requests in progress are not affected.
-func (u *Upstream) Close() { u.transport.CloseIdleConnections() }
 
 // Router picks a handler by the request's host.
 type Router struct {

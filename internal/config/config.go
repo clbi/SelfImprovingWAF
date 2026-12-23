@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"net/netip"
-	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -45,27 +44,19 @@ type App struct {
 	// Domains are the host names that belong to the app. "*.example.com"
 	// matches exactly one label in place of the star.
 	Domains []string `yaml:"domains"`
-	// Upstreams are the base URLs of the application's servers.
+	// Upstreams are the application's servers. An app has either upstreams or
+	// static files.
 	Upstreams []Upstream `yaml:"upstreams"`
-}
-
-// Upstream is the base URL of an application server, such as http://shop:3000.
-type Upstream struct {
-	*url.URL
-}
-
-// UnmarshalYAML parses the URL.
-func (u *Upstream) UnmarshalYAML(node *yaml.Node) error {
-	var s string
-	if err := node.Decode(&s); err != nil {
-		return err
-	}
-	parsed, err := url.Parse(s)
-	if err != nil {
-		return fmt.Errorf("line %d: upstream is not a valid URL", node.Line)
-	}
-	u.URL = parsed
-	return nil
+	// LoadBalancing controls how requests are spread over the upstreams.
+	LoadBalancing LoadBalancing `yaml:"load_balancing"`
+	// Static serves files from a directory instead of using upstreams.
+	Static *Static `yaml:"static"`
+	// Compress turns on gzip compression of responses.
+	Compress bool `yaml:"compress"`
+	// Redirects are tried in order, and the first match wins.
+	Redirects []Redirect `yaml:"redirects"`
+	// Headers are changed on the way to the app and back.
+	Headers Headers `yaml:"headers"`
 }
 
 // Load reads and validates the file at path.
@@ -158,6 +149,9 @@ func (c *Config) validate() error {
 		if len(app.Domains) == 0 {
 			fail("%s: at least one domain is needed", where)
 		}
+		for _, err := range app.validateHandling() {
+			fail("%s: %w", where, err)
+		}
 		for _, d := range app.Domains {
 			if !validDomain(d) {
 				fail("%s: %q is not a valid domain (leave out scheme and port, and write international names in their xn-- form)", where, d)
@@ -167,14 +161,6 @@ func (c *Config) validate() error {
 				fail("%s: domain %q is used more than once", where, d)
 			}
 			owners[d] = app.Name
-		}
-		if len(app.Upstreams) != 1 {
-			fail("%s: exactly one upstream is needed", where)
-		}
-		for _, u := range app.Upstreams {
-			if !validUpstream(u.URL) {
-				fail("%s: an upstream must look like http://host:port, with no path, query or credentials", where)
-			}
 		}
 	}
 	return errors.Join(errs...)
@@ -219,9 +205,4 @@ func validAddress(a string) bool {
 	}
 	_, err = strconv.ParseUint(port, 10, 16)
 	return err == nil
-}
-
-func validUpstream(u *url.URL) bool {
-	return u != nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" &&
-		(u.Path == "" || u.Path == "/") && u.RawQuery == "" && u.Fragment == "" && u.User == nil
 }
