@@ -1,0 +1,422 @@
+package adminapi
+
+import (
+	"context"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+)
+
+var ruleStates = []string{"proposed", "active", "paused", "rejected", "retired"}
+
+// handlerFunc writes a successful answer or returns an error for the client.
+type handlerFunc func(w http.ResponseWriter, r *http.Request) error
+
+// appHandlerFunc is a handlerFunc for an app that is known to exist.
+type appHandlerFunc func(w http.ResponseWriter, r *http.Request, app string) error
+
+type methods map[string]handlerFunc
+
+func (s *API) routes() http.Handler {
+	mux := http.NewServeMux()
+	for path, m := range map[string]methods{
+		"/v1/status":                       {"GET": s.getStatus},
+		"/v1/apps/{app}/map":               {"GET": s.forApp(s.getMap)},
+		"/v1/apps/{app}/map/changes":       {"GET": s.forApp(s.getMapChanges)},
+		"/v1/apps/{app}/examples":          {"GET": s.forApp(s.getExamples), "DELETE": s.forApp(s.deleteExamples)},
+		"/v1/apps/{app}/rules":             {"GET": s.forApp(s.getRules)},
+		"/v1/apps/{app}/rules/{id}/replay": {"POST": s.forApp(s.replayRule)},
+		"/v1/apps/{app}/rules/{id}/approve": {
+			"POST": s.forApp(s.decideRule("rule.approve", s.deps.Rules.Approve))},
+		"/v1/apps/{app}/rules/{id}/reject": {
+			"POST": s.forApp(s.decideRule("rule.reject", s.deps.Rules.Reject))},
+		"/v1/apps/{app}/rules/{id}/retire": {
+			"POST": s.forApp(s.decideRule("rule.retire", s.deps.Rules.Retire))},
+		"/v1/apps/{app}/findings": {"GET": s.forApp(s.getFindings)},
+		"/v1/apps/{app}/scan":     {"POST": s.forApp(s.startScan)},
+		"/v1/apps/{app}/deployed": {"POST": s.forApp(s.deployed)},
+		"/v1/notifications":       {"GET": s.getNotifications},
+		"/v1/config":              {"GET": s.getConfig, "PUT": s.putConfig},
+		"/":                       {},
+	} {
+		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+			if err := s.dispatch(m, w, r); err != nil {
+				e := toAPIError(err)
+				if e.status >= http.StatusInternalServerError {
+					s.log.Error("admin request failed", "method", r.Method, "path", r.URL.Path, "error", err)
+				}
+				writeError(w, e)
+			}
+		})
+	}
+	return mux
+}
+
+func (s *API) dispatch(m methods, w http.ResponseWriter, r *http.Request) error {
+	if len(m) == 0 {
+		return errorf(http.StatusNotFound, "not_found", "no such endpoint in the admin API")
+	}
+	method := r.Method
+	if method == http.MethodHead {
+		method = http.MethodGet
+	}
+	h, ok := m[method]
+	if !ok {
+		allowed := make([]string, 0, len(m)+1)
+		for name := range m {
+			allowed = append(allowed, name)
+			if name == http.MethodGet {
+				allowed = append(allowed, http.MethodHead)
+			}
+		}
+		slices.Sort(allowed)
+		w.Header().Set("Allow", strings.Join(allowed, ", "))
+		return errorf(http.StatusMethodNotAllowed, "method_not_allowed", "%s is not allowed here", r.Method)
+	}
+	if method != http.MethodGet {
+		if err := checkContentType(r); err != nil {
+			return err
+		}
+	}
+	return h(w, r)
+}
+
+func (s *API) forApp(h appHandlerFunc) handlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		name := r.PathValue("app")
+		if !slices.ContainsFunc(s.deps.Apps.Apps(), func(a App) bool { return a.Name == name }) {
+			return errorf(http.StatusNotFound, "unknown_app", "there is no app named %q", name)
+		}
+		return h(w, r, name)
+	}
+}
+
+// audit logs an attempted change and its outcome.
+func (s *API) audit(r *http.Request, action, app, target string, err error) {
+	result := "ok"
+	if err != nil {
+		result = toAPIError(err).code
+	}
+	s.log.Info("admin change", "action", action, "app", app, "target", target, "result", result, "remote", r.RemoteAddr)
+}
+
+// changeContext lets a change finish even if the client disconnects.
+func changeContext(r *http.Request) context.Context {
+	return context.WithoutCancel(r.Context())
+}
+
+func (s *API) getStatus(w http.ResponseWriter, r *http.Request) error {
+	if _, err := parseQuery(r); err != nil {
+		return err
+	}
+	apps := slices.Clone(s.deps.Apps.Apps())
+	slices.SortFunc(apps, func(a, b App) int { return strings.Compare(a.Name, b.Name) })
+	if apps == nil {
+		apps = []App{}
+	}
+	writeJSON(w, http.StatusOK, struct {
+		Version       string    `json:"version"`
+		StartedAt     time.Time `json:"started_at"`
+		UptimeSeconds int64     `json:"uptime_seconds"`
+		Apps          []App     `json:"apps"`
+	}{s.deps.Version, s.deps.Started.UTC(), int64(time.Since(s.deps.Started).Seconds()), apps})
+	return nil
+}
+
+func (s *API) getMap(w http.ResponseWriter, r *http.Request, app string) error {
+	if _, err := parseQuery(r); err != nil {
+		return err
+	}
+	m, err := s.deps.Map.Map(r.Context(), app)
+	if err != nil {
+		return err
+	}
+	m.Endpoints = slices.Clone(m.Endpoints)
+	slices.SortFunc(m.Endpoints, func(a, b Endpoint) int {
+		return strings.Compare(a.Path+" "+a.Method, b.Path+" "+b.Method)
+	})
+	w.Header().Set("Vary", "Accept")
+	if prefersMarkdown(r.Header.Values("Accept")) {
+		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+		w.Write(renderMap(m))
+		return nil
+	}
+	if m.Endpoints == nil {
+		m.Endpoints = []Endpoint{}
+	}
+	for i := range m.Endpoints {
+		if m.Endpoints[i].Fields == nil {
+			m.Endpoints[i].Fields = []Field{}
+		}
+	}
+	writeJSON(w, http.StatusOK, m)
+	return nil
+}
+
+func (s *API) getMapChanges(w http.ResponseWriter, r *http.Request, app string) error {
+	q, err := parseQuery(r, "since", "limit", "cursor")
+	if err != nil {
+		return err
+	}
+	var since time.Time
+	if v := q.Get("since"); v != "" {
+		if since, err = time.Parse(time.RFC3339, v); err != nil {
+			return errorf(http.StatusBadRequest, "invalid_query", "since must be a time such as 2026-01-31T12:00:00Z")
+		}
+	}
+	changes, err := s.deps.Map.Changes(r.Context(), app, since)
+	if err != nil {
+		return err
+	}
+	p, err := paginate(q, changes, func(c MapChange) string { return timeKey(c.Time, c.ID) }, false)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, p)
+	return nil
+}
+
+func (s *API) getExamples(w http.ResponseWriter, r *http.Request, app string) error {
+	q, err := parseQuery(r, "endpoint", "limit", "cursor")
+	if err != nil {
+		return err
+	}
+	endpoint := q.Get("endpoint")
+	if endpoint != "" {
+		if err := checkEndpoint(endpoint); err != nil {
+			return err
+		}
+	}
+	examples, err := s.deps.Examples.Examples(r.Context(), app, endpoint)
+	if err != nil {
+		return err
+	}
+	p, err := paginate(q, examples, func(e Example) string { return timeKey(e.Time, e.ID) }, true)
+	if err != nil {
+		return err
+	}
+	for i := range p.Items {
+		fields := make([]ExampleField, len(p.Items[i].Fields))
+		copy(fields, p.Items[i].Fields)
+		for j := range fields {
+			if fields[j].Masked {
+				fields[j].Value = ""
+			}
+		}
+		p.Items[i].Fields = fields
+	}
+	writeJSON(w, http.StatusOK, p)
+	return nil
+}
+
+func (s *API) deleteExamples(w http.ResponseWriter, r *http.Request, app string) error {
+	q, err := parseQuery(r, "endpoint")
+	if err != nil {
+		return err
+	}
+	// A body with an endpoint in it must not be mistaken for "delete all".
+	if err := decodeBody(r, &struct{}{}); err != nil {
+		return err
+	}
+	endpoint, target := q.Get("endpoint"), "all"
+	if endpoint != "" {
+		if err := checkEndpoint(endpoint); err != nil {
+			return err
+		}
+		target = endpoint
+	}
+	n, err := s.deps.Examples.DeleteExamples(changeContext(r), app, endpoint)
+	s.audit(r, "examples.delete", app, target, err)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"deleted": n})
+	return nil
+}
+
+func (s *API) getRules(w http.ResponseWriter, r *http.Request, app string) error {
+	q, err := parseQuery(r, "state", "limit", "cursor")
+	if err != nil {
+		return err
+	}
+	state := q.Get("state")
+	if state != "" && !slices.Contains(ruleStates, state) {
+		return errorf(http.StatusBadRequest, "invalid_query", "state must be one of %s", strings.Join(ruleStates, ", "))
+	}
+	rules, err := s.deps.Rules.Rules(r.Context(), app)
+	if err != nil {
+		return err
+	}
+	if state != "" {
+		rules = slices.DeleteFunc(slices.Clone(rules), func(r Rule) bool { return r.State != state })
+	}
+	p, err := paginate(q, rules, func(r Rule) string { return r.ID }, false)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, p)
+	return nil
+}
+
+func (s *API) replayRule(w http.ResponseWriter, r *http.Request, app string) error {
+	if _, err := parseQuery(r); err != nil {
+		return err
+	}
+	if err := decodeBody(r, &struct{}{}); err != nil {
+		return err
+	}
+	report, err := s.deps.Rules.Replay(r.Context(), app, r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, report)
+	return nil
+}
+
+func (s *API) decideRule(action string, decide func(context.Context, string, string, int64) (Rule, error)) appHandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request, app string) error {
+		if _, err := parseQuery(r); err != nil {
+			return err
+		}
+		var body struct {
+			Version int64 `json:"version"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			return err
+		}
+		if body.Version < 1 {
+			return errorf(http.StatusBadRequest, "invalid_body", "version is required: the version of the rule you looked at")
+		}
+		id := r.PathValue("id")
+		rule, err := decide(changeContext(r), app, id, body.Version)
+		s.audit(r, action, app, id, err)
+		if err != nil {
+			return err
+		}
+		writeJSON(w, http.StatusOK, rule)
+		return nil
+	}
+}
+
+func (s *API) getFindings(w http.ResponseWriter, r *http.Request, app string) error {
+	q, err := parseQuery(r, "limit", "cursor")
+	if err != nil {
+		return err
+	}
+	findings, err := s.deps.Scanner.Findings(r.Context(), app)
+	if err != nil {
+		return err
+	}
+	p, err := paginate(q, findings, func(f Finding) string { return timeKey(f.Time, f.ID) }, true)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, p)
+	return nil
+}
+
+func (s *API) startScan(w http.ResponseWriter, r *http.Request, app string) error {
+	if _, err := parseQuery(r); err != nil {
+		return err
+	}
+	if err := decodeBody(r, &struct{}{}); err != nil {
+		return err
+	}
+	err := s.deps.Scanner.StartScan(changeContext(r), app)
+	s.audit(r, "scan.start", app, "", err)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "started"})
+	return nil
+}
+
+func (s *API) deployed(w http.ResponseWriter, r *http.Request, app string) error {
+	if _, err := parseQuery(r); err != nil {
+		return err
+	}
+	var body struct {
+		Endpoints []string `json:"endpoints"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		return err
+	}
+	for _, e := range body.Endpoints {
+		if err := checkEndpoint(e); err != nil {
+			return err
+		}
+	}
+	// Pause first, so that the scan cannot relearn a rule before it is paused.
+	var err error
+	if len(body.Endpoints) > 0 {
+		err = s.deps.Rules.EndpointsChanged(changeContext(r), app, body.Endpoints)
+	}
+	if err == nil {
+		err = s.deps.Deploys.AppUpdated(app)
+	}
+	s.audit(r, "app.deployed", app, strings.Join(body.Endpoints, ", "), err)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "accepted"})
+	return nil
+}
+
+func (s *API) getNotifications(w http.ResponseWriter, r *http.Request) error {
+	q, err := parseQuery(r, "limit", "cursor")
+	if err != nil {
+		return err
+	}
+	notifications, err := s.deps.Notifications.Notifications(r.Context())
+	if err != nil {
+		return err
+	}
+	p, err := paginate(q, notifications, func(n Notification) string { return timeKey(n.Time, n.ID) }, true)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, p)
+	return nil
+}
+
+func (s *API) getConfig(w http.ResponseWriter, r *http.Request) error {
+	if _, err := parseQuery(r); err != nil {
+		return err
+	}
+	content, etag, err := s.deps.Config.read()
+	if err != nil {
+		return err
+	}
+	w.Header().Set("ETag", etag) // also on errors, so that the file can be replaced
+	// Someone may have edited the file since it was loaded, and only a valid
+	// one is known to have no secrets in it.
+	if err := s.deps.Config.Validate(content); err != nil {
+		return errorf(http.StatusConflict, "invalid_config", "the configuration file on disk is not valid, and not in use: %v", err)
+	}
+	w.Header().Set("Content-Type", "application/yaml")
+	w.Write(content)
+	return nil
+}
+
+func (s *API) putConfig(w http.ResponseWriter, r *http.Request) error {
+	if _, err := parseQuery(r); err != nil {
+		return err
+	}
+	etag := r.Header.Get("If-Match")
+	if etag == "" {
+		return errorf(http.StatusPreconditionRequired, "if_match_required", "send the ETag from GET /v1/config in If-Match")
+	}
+	content, err := readBody(r)
+	if err != nil {
+		return err
+	}
+	etag, err = s.deps.Config.replace(changeContext(r), etag, content)
+	s.audit(r, "config.replace", "", s.deps.Config.Path, err)
+	if err != nil {
+		return err
+	}
+	w.Header().Set("ETag", etag)
+	writeJSON(w, http.StatusOK, map[string]string{"status": "reloaded"})
+	return nil
+}
