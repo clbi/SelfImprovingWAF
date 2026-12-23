@@ -48,4 +48,38 @@ func TestBlocks(t *testing.T) {
 	want(t, fx.do("DELETE", "/v1/blocks/"+b.ID, ""), 404, "not_found")
 }
 
+func TestPathBlocks(t *testing.T) {
+	fx := setup(t, Config{})
+	w := fx.do("POST", "/v1/blocks", `{"path_prefix":"/.ENV","app":"shop","reason":"alert 17"}`)
+	want(t, w, 201, "")
+	b := decode[blocklist.Block](t, w)
+	if b.PathPrefix != "/.env" || b.App != "shop" || strings.Contains(w.Body.String(), "network") {
+		t.Errorf("block = %s", w.Body)
+	}
+	want(t, fx.do("POST", "/v1/blocks", `{"path_prefix":"/.env","app":"shop"}`), 200, "")
+	w = fx.do("POST", "/v1/blocks", `{"path_prefix":"/.env"}`)
+	want(t, w, 201, "") // for all apps, which is another block
+	if decode[blocklist.Block](t, w).ID == b.ID {
+		t.Error("blocks for one app and for all have the same ID")
+	}
+	happened := fx.do("GET", "/v1/events", "").Body.String()
+	if !strings.Contains(happened, `"app":"shop"`) || !strings.Contains(happened, `"target":"/.env"`) {
+		t.Errorf("events = %s", happened)
+	}
+
+	for _, body := range []string{
+		`{"path_prefix":"/"}`,
+		`{"path_prefix":"/.env","address":"203.0.113.9"}`,
+		`{"address":"203.0.113.9","app":"shop"}`,
+		`{"address":"203.0.113.9","force":true}`,
+	} {
+		want(t, fx.do("POST", "/v1/blocks", body), 400, "invalid_body")
+	}
+	want(t, fx.do("POST", "/v1/blocks", `{"path_prefix":"/.git","app":"nope"}`), 404, "unknown_app")
+	want(t, fx.do("POST", "/v1/blocks", `{"path_prefix":"/Ord"}`), 409, "path_in_use")
+	want(t, fx.do("POST", "/v1/blocks", `{"path_prefix":"/orders/","app":"shop"}`), 409, "path_in_use")
+	want(t, fx.do("POST", "/v1/blocks", `{"path_prefix":"/orders","force":true}`), 201, "")
+	want(t, fx.do("DELETE", "/v1/blocks/"+b.ID, ""), 200, "")
+}
+
 var testProxies = []netip.Prefix{netip.MustParsePrefix("192.0.2.10/32")}

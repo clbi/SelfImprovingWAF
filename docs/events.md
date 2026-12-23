@@ -30,7 +30,7 @@ An event is a flat JSON object. Fields that do not apply are left out.
 | --- | --- | --- |
 | `request_blocked` | `warning` | A request was stopped. `id` is the reference that the visitor saw |
 | `request_suspected` | `notice` | A request matched core rules but was let through. `would_block` is true if only the app's `detect` mode saved it |
-| `block_added`, `block_removed` | `notice` | `target` is the address or network, and `message` the reason that was given |
+| `block_added`, `block_removed` | `notice` | `target` is the address, the network or the start of the path. `app` is set if the block is for one app, and `message` the reason that was given |
 | `rule_changed` | `notice` | `action` says what happened to the rule in `rule_id`, such as `proposed`, `approved`, `rejected`, `paused` or `retired`. `by` is `person` or `waf`. For a person, `client` is the client of the admin API, and `actor` is who decided according to that client. The WAF has not verified `actor` |
 | `scan_started`, `scan_finished` | `info` | A `message` on `scan_finished` means that the scan was interrupted |
 | `config_changed` | `notice` | A new configuration is in use. `by` is the client of the admin API, or `file` after a reload |
@@ -41,7 +41,7 @@ An event is a flat JSON object. Fields that do not apply are left out.
 - `rule_id` and `fields` separate several values with commas. Texts are cut at 512 bytes, so an event is always smaller than 64 KiB.
 - `uri` is the path only. Parts that look like a secret or tell who someone is are replaced, as in `/reset/{masked}` and `/users/{email}`. The same is done in the log. Query strings, bodies, cookies and tokens are never in an event. `fields` names the inputs that matched, without their values.
 - Visitors choose the method, host, path, user agent and field names. Treat them as untrusted text, which can also hold private data.
-- Requests from an [address you have blocked](admin-api.md#block-an-address) are counted on the block instead of becoming events.
+- Requests that are stopped by a [block](admin-api.md#block-an-address-or-a-path) are counted on the block instead of becoming events.
 
 ## Send as syslog
 
