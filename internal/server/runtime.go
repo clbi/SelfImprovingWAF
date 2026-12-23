@@ -8,9 +8,11 @@ import (
 	"path/filepath"
 	"sync"
 
+	"github.com/clbi/SelfImprovingWAF/internal/appmap"
 	"github.com/clbi/SelfImprovingWAF/internal/autotls"
 	"github.com/clbi/SelfImprovingWAF/internal/config"
 	"github.com/clbi/SelfImprovingWAF/internal/proxy"
+	"github.com/clbi/SelfImprovingWAF/internal/rules"
 	"github.com/clbi/SelfImprovingWAF/internal/upstream"
 	"github.com/clbi/SelfImprovingWAF/internal/web"
 )
@@ -22,6 +24,9 @@ type runtime struct {
 	plain   http.Handler     // for plain HTTP, where domains with HTTPS redirect
 	admin   http.Handler     // nil when the admin API is turned off
 	tls     *autotls.Manager // nil when no domain has HTTPS
+	apps    map[string]config.App
+	maps    map[string]*appmap.Learner // by app
+	rules   *rules.Engine
 	log     *slog.Logger
 
 	onRetired []func() error // background work, stopped as soon as it is replaced
@@ -74,8 +79,12 @@ func (rt *runtime) run(closers []func() error) {
 }
 
 // build prepares cfg without affecting previous, which is nil the first time.
-func build(cfg *config.Config, log *slog.Logger, previous *runtime) (*runtime, error) {
-	rt := &runtime{log: log}
+func build(cfg *config.Config, log *slog.Logger, previous *runtime, svc *services) (*runtime, error) {
+	rt := &runtime{log: log, apps: map[string]config.App{}, maps: map[string]*appmap.Learner{}}
+	if err := rt.buildLearning(cfg, svc); err != nil {
+		rt.retire()
+		return nil, err
+	}
 	byDomain := map[string]http.Handler{}
 	var errs []error
 	for _, app := range cfg.Apps {
@@ -155,8 +164,19 @@ func (rt *runtime) buildApp(app config.App, log *slog.Logger) (http.Handler, err
 		handler = proxy.New(pool, log)
 	}
 
-	// The WAF's inspection goes here, inside compression, so that it sees
-	// responses uncompressed.
+	// The map is closest to the app, so that it only learns from requests that
+	// everything else let through.
+	handler, err = rt.rules.Middleware(app.Name, rt.maps[app.Name].Middleware(handler))
+	if err != nil {
+		return nil, err
+	}
+	handler, err = rt.buildProtection(app, log, readOnce(handler))
+	if err != nil {
+		return nil, err
+	}
+
+	// Compression is outside the inspection, which then sees responses
+	// uncompressed.
 	if app.Compress {
 		compress, err := web.NewCompress(web.CompressConfig{})
 		if err != nil {

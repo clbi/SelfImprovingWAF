@@ -282,7 +282,16 @@ func (l *Learner) Relearn(paths ...string) []string {
 			if e.Path != p && c.matcher.find(e.Method, segs) != e {
 				continue
 			}
-			if e.LearningSince.Equal(now) || e.Seen.Count == 0 {
+			if e.LearningSince.Equal(now) {
+				continue
+			}
+			if e.Seen.Count == 0 {
+				// Nothing to forget, but learning must not appear to have
+				// started before this update.
+				if !e.LearningSince.IsZero() {
+					e.LearningSince = now
+					c.touch(now)
+				}
 				continue
 			}
 			if e.Seen.Confirmed {

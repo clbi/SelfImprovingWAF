@@ -6,16 +6,17 @@ import "strings"
 type pattern []patternSegment
 
 type patternSegment struct {
-	text string // literal text, or the parameter name
-	wild bool
+	text   string // literal text, or the parameter name
+	wild   bool
+	suffix string // what a parameter's value must end with, as in {file}.js
 }
 
 func parsePattern(template string) pattern {
 	parts := strings.Split(strings.TrimPrefix(template, "/"), "/")
 	p := make(pattern, len(parts))
 	for i, s := range parts {
-		if len(s) > 1 && s[0] == '{' && s[len(s)-1] == '}' {
-			p[i] = patternSegment{text: s[1 : len(s)-1], wild: true}
+		if end := strings.IndexByte(s, '}'); end > 0 && s[0] == '{' {
+			p[i] = patternSegment{text: s[1:end], wild: true, suffix: s[end+1:]}
 		} else {
 			p[i] = patternSegment{text: s}
 		}
@@ -30,7 +31,7 @@ func (p pattern) key() string {
 	for _, s := range p {
 		b.WriteByte('/')
 		if s.wild {
-			b.WriteString("{}")
+			b.WriteString("{}" + s.suffix)
 		} else {
 			b.WriteString(s.text)
 		}
@@ -47,14 +48,29 @@ func (p pattern) match(path []Value) tri {
 	result := yes
 	for i, s := range p {
 		switch {
-		case s.wild:
+		case s.wild && s.suffix == "":
 		case path[i].Masked:
 			result = maybe
+		case s.wild:
+			if !strings.HasSuffix(path[i].Text, s.suffix) {
+				return no
+			}
 		case path[i].Text != s.text:
 			return no
 		}
 	}
 	return result
+}
+
+// covers reports whether every segment that fits q also fits p.
+func (p patternSegment) covers(q patternSegment) bool {
+	switch {
+	case p.wild && q.wild:
+		return strings.HasSuffix(q.suffix, p.suffix)
+	case p.wild:
+		return strings.HasSuffix(q.text, p.suffix)
+	}
+	return !q.wild && p.text == q.text
 }
 
 // matchesPattern reports whether every path that fits q also fits p.
@@ -63,7 +79,7 @@ func (p pattern) matchesPattern(q pattern) bool {
 		return false
 	}
 	for i := range p {
-		if !p[i].wild && (q[i].wild || p[i].text != q[i].text) {
+		if !p[i].covers(q[i]) {
 			return false
 		}
 	}
@@ -71,18 +87,19 @@ func (p pattern) matchesPattern(q pattern) bool {
 }
 
 // yieldsTo reports whether some path fits both templates and belongs to q.
-// As in most routers, the leftmost literal segment wins.
+// As in most routers, the leftmost more specific segment wins.
 func (p pattern) yieldsTo(q pattern) bool {
 	if len(p) != len(q) {
 		return false
 	}
 	decided, yields := false, false
 	for i := range p {
-		if !p[i].wild && !q[i].wild && p[i].text != q[i].text {
-			return false
+		pq, qp := p[i].covers(q[i]), q[i].covers(p[i])
+		if !pq && !qp {
+			return false // no segment fits both
 		}
-		if !decided && p[i].wild != q[i].wild {
-			decided, yields = true, p[i].wild
+		if !decided && pq != qp {
+			decided, yields = true, pq
 		}
 	}
 	return yields

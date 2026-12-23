@@ -19,6 +19,8 @@ type Scan struct {
 	CheckInterval time.Duration `yaml:"check_interval"`
 	// RequestInterval is the shortest time between two requests.
 	RequestInterval time.Duration `yaml:"request_interval"`
+	// ConfirmDelay is the wait before a difference is looked at again.
+	ConfirmDelay time.Duration `yaml:"confirm_delay"`
 	// MaxRequests is the limit for one full scan.
 	MaxRequests int `yaml:"max_requests"`
 	// ExtraPaths are looked for in addition to the built-in list.
@@ -33,6 +35,7 @@ func (s Scan) validate() []error {
 		"interval":         s.Interval,
 		"check_interval":   s.CheckInterval,
 		"request_interval": s.RequestInterval,
+		"confirm_delay":    s.ConfirmDelay,
 	} {
 		if d < 0 {
 			errs = append(errs, fmt.Errorf("scan.%s cannot be negative", name))
@@ -72,6 +75,7 @@ func (a App) ScanTarget() (scanner.Target, bool) {
 			ScanInterval:    a.Scan.Interval,
 			CheckInterval:   a.Scan.CheckInterval,
 			RequestInterval: a.Scan.RequestInterval,
+			ConfirmDelay:    a.Scan.ConfirmDelay,
 			MaxRequests:     a.Scan.MaxRequests,
 			ExtraPaths:      a.Scan.ExtraPaths,
 			ExcludePaths:    a.Scan.ExcludePaths,

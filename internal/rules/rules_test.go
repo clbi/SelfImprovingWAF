@@ -804,3 +804,34 @@ func TestReloadAndConcurrentRequests(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestTemplatesWithASuffix(t *testing.T) {
+	path := func(s string) []Value {
+		var out []Value
+		for _, seg := range strings.Split(strings.TrimPrefix(s, "/"), "/") {
+			out = append(out, Value{Text: seg})
+		}
+		return out
+	}
+	p := parsePattern("/static/{file}.js")
+	for in, want := range map[string]tri{
+		"/static/app.js": yes, "/static/app.php": no, "/other/app.js": no, "/static/{file}.js": yes,
+	} {
+		if got := p.match(path(in)); got != want {
+			t.Errorf("match(%s) = %v, want %v", in, got, want)
+		}
+	}
+	if got := p.match([]Value{{Text: "static"}, {Masked: true}}); got != maybe {
+		t.Errorf("a masked file name gave %v", got)
+	}
+	any, literal := parsePattern("/static/{name}"), parsePattern("/static/app.js")
+	if !any.yieldsTo(p) || p.yieldsTo(any) || !p.yieldsTo(literal) || literal.yieldsTo(p) {
+		t.Error("the more specific template does not win")
+	}
+	if p.yieldsTo(parsePattern("/static/{file}.css")) {
+		t.Error("templates with different suffixes overlap")
+	}
+	if p.key() == any.key() {
+		t.Error("the suffix is not part of the key")
+	}
+}

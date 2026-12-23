@@ -30,7 +30,7 @@ import (
 
 func configFor(t *testing.T, addr, upstream string) *config.Config {
 	t.Helper()
-	return parse(t, addr, "upstreams: ['"+upstream+"'], scan: {enabled: false}")
+	return parse(t, addr, "upstreams: ['"+upstream+"'], scan: {enabled: false}, protection: {mode: off}")
 }
 
 // parse returns a configuration with one app that has the given settings.
@@ -198,7 +198,7 @@ func TestAppFeaturesWorkTogether(t *testing.T) {
 		io.WriteString(w, r.Header.Get("X-Added")+page)
 	})
 	addr := freeAddr(t)
-	start(t, parse(t, addr, "upstreams: ['"+backend+"'], scan: {enabled: false}, compress: true, "+
+	start(t, parse(t, addr, "upstreams: ['"+backend+"'], scan: {enabled: false}, protection: {mode: off}, compress: true, "+
 		"redirects: [{from: /old, to: /new}], "+
 		"headers: {request: {set: {X-Added: yes-}}, response: {remove: [Server]}}"))
 
@@ -279,7 +279,7 @@ func TestAppIsScannedWithItsPublicHost(t *testing.T) {
 		default:
 		}
 	})
-	start(t, parse(t, freeAddr(t), "upstreams: ['"+backend+"'], scan: {request_interval: 1ms}"))
+	start(t, parse(t, freeAddr(t), "upstreams: ['"+backend+"'], scan: {request_interval: 1ms}, protection: {mode: off}"))
 	select {
 	case host := <-hosts:
 		if host != "a.test" {
@@ -316,7 +316,7 @@ func TestHTTPSIsServedAndHTTPRedirects(t *testing.T) {
 	plain, secure := freeAddr(t), freeAddr(t)
 	settings := func(app string) *config.Config {
 		cfg, err := config.Parse(fmt.Appendf(nil, "listen: {http: '%s', https: '%s'}\nadmin: {enabled: false}\ndata_dir: '%s'\ntls: {directory_url: '%s'}\n"+
-			"apps:\n  - {name: a, domains: [%s, a.test], upstreams: ['%s'], scan: {enabled: false}, %s}\n",
+			"apps:\n  - {name: a, domains: [%s, a.test], upstreams: ['%s'], scan: {enabled: false}, protection: {mode: off}, %s}\n",
 			plain, secure, dir, authority, domain, backend, app))
 		if err != nil {
 			t.Fatal(err)
@@ -414,7 +414,7 @@ func TestAdminAPIReadsAndReplacesTheConfiguration(t *testing.T) {
 	plain, admin := freeAddr(t), freeAddr(t)
 	settings := func(backend string) string {
 		return fmt.Sprintf("listen: {http: '%s'}\nadmin: {listen: '%s'}\ndata_dir: '%s'\n"+
-			"apps:\n  - {name: a, domains: [a.test], upstreams: ['%s'], scan: {enabled: false}}\n", plain, admin, dataDir, backend)
+			"apps:\n  - {name: a, domains: [a.test], upstreams: ['%s'], scan: {enabled: false}, protection: {mode: off}}\n", plain, admin, dataDir, backend)
 	}
 	one, two := settings(app(t, says("one"))), settings(app(t, says("two")))
 	path := filepath.Join(t.TempDir(), "waf.yaml")

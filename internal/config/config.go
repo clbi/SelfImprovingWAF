@@ -11,6 +11,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 
@@ -23,6 +24,9 @@ type Config struct {
 	TLS    TLS    `yaml:"tls"`
 	Admin  Admin  `yaml:"admin"`
 	Log    Log    `yaml:"log"`
+	// RuleInterval is how often rules are compared with the map. The default is
+	// a minute.
+	RuleInterval time.Duration `yaml:"rule_interval"`
 	// DataDir holds everything the WAF needs to remember. It must survive
 	// restarts. The default is /data. Changing it needs a restart.
 	DataDir string `yaml:"data_dir"`
@@ -71,6 +75,12 @@ type App struct {
 	Redirects []Redirect `yaml:"redirects"`
 	// Headers are changed on the way to the app and back.
 	Headers Headers `yaml:"headers"`
+	// Protection controls the blocking of known attacks.
+	Protection Protection `yaml:"protection"`
+	// Learning controls how the app's map is learned from traffic.
+	Learning Learning `yaml:"learning"`
+	// Rules controls the rules that are made from the map.
+	Rules Rules `yaml:"rules"`
 	// Scan controls the scanner, which is on unless it is turned off.
 	Scan Scan `yaml:"scan"`
 }
@@ -168,6 +178,10 @@ func (c *Config) validate() error {
 	}
 	if len(c.Apps) == 0 {
 		fail("apps: at least one app is needed")
+	}
+
+	if c.RuleInterval < 0 {
+		fail("rule_interval cannot be negative")
 	}
 
 	names := map[string]bool{}

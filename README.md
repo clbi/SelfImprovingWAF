@@ -1,6 +1,6 @@
 # SelfImprovingWAF
 
-A slim web application firewall and reverse proxy that learns the apps it protects. See [the design](docs/design.md). It is under construction: right now it proxies, but does not block anything yet.
+A slim web application firewall and reverse proxy that learns the apps it protects. See [the design](docs/design.md). It blocks known attacks from the start. While traffic flows it builds a map of each app and proposes rules from it, which you approve through the [admin API](docs/admin-api.md).
 
 ## Run
 
@@ -25,6 +25,13 @@ See what the WAF is doing through its [admin API](docs/admin-api.md), which is o
 
 ```sh
 docker exec waf /waf api /v1/status
+```
+
+Read the map of an app, and see which rules it has led to:
+
+```sh
+docker exec waf /waf api -H 'Accept: text/markdown' /v1/apps/shop/map
+docker exec waf /waf api '/v1/apps/shop/rules?state=proposed'
 ```
 
 To change the configuration through the API, mount the folder without `:ro` and make it writable for user 65532.

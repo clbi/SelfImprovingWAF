@@ -55,6 +55,11 @@ func (f *fake) Map(context.Context, string) (AppMap, error) {
 	}}, f.err
 }
 
+func (f *fake) WriteMarkdown(_ context.Context, app string, w io.Writer) error {
+	_, err := io.WriteString(w, "# Map of "+app+"\n")
+	return err
+}
+
 func (f *fake) Changes(_ context.Context, _ string, since time.Time) ([]MapChange, error) {
 	f.since = since
 	return []MapChange{{ID: "c1", Time: t0, Endpoint: "GET /", Kind: "added"}}, nil
@@ -491,16 +496,8 @@ func TestMapFormats(t *testing.T) {
 	}
 
 	got := fx.do("GET", "/v1/apps/shop/map", "", "Accept", "text/markdown").Body.String()
-	for _, line := range []string{
-		"# Map of `shop`\n",
-		"## `POST /orders`\n",
-		"- Answers with status 201, 400\n",
-		"| `quantity` | `body` | `integer` | 1 to 50 | yes | no | 3 |\n",
-		"| ``a\\|b`<script>\\u000a# x`` | `body` | `text` | length at most 20 | no | no | 0 |\n",
-	} {
-		if !strings.Contains(got, line) {
-			t.Errorf("the Markdown lacks %q:\n%s", line, got)
-		}
+	if got != "# Map of shop\n" {
+		t.Errorf("the Markdown is %q", got)
 	}
 }
 

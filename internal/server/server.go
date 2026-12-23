@@ -88,12 +88,16 @@ func (s *Server) apply(cfg *config.Config) error {
 	}
 
 	if s.services == nil {
-		s.services = newServices(cfg.DataDir, s.liveLogger())
+		svc, err := newServices(cfg.DataDir, s.liveLogger(), s.current.Load)
+		if err != nil {
+			return err
+		}
+		s.services = svc
 	} else if s.services.dataDir != cfg.DataDir {
 		return errors.New("data_dir cannot be changed without a restart")
 	}
 	previous := s.current.Load()
-	next, err := build(cfg, newLogger(cfg.Log, s.logOutput), previous)
+	next, err := build(cfg, newLogger(cfg.Log, s.logOutput), previous, s.services)
 	if err != nil {
 		return err
 	}
@@ -129,9 +133,6 @@ func (s *Server) apply(cfg *config.Config) error {
 		}
 		opened[addr] = ln
 	}
-	if err := s.services.apply(cfg); err != nil {
-		return abort(err)
-	}
 
 	// Nothing can fail from here on.
 	s.current.Store(next)
@@ -147,9 +148,12 @@ func (s *Server) apply(cfg *config.Config) error {
 	if next.tls != nil {
 		next.tls.Start() // also closes the previous manager
 	}
+	next.rules.Start()
 	if previous != nil {
 		previous.retire()
 	}
+	// Last, so that what the scanner finds goes to the new configuration.
+	s.services.apply(cfg)
 	next.log.Info("configuration applied", "apps", len(cfg.Apps), "https_domains", len(cfg.HTTPSDomains()))
 	return nil
 }

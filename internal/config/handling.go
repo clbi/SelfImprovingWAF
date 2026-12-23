@@ -148,6 +148,11 @@ func (a App) validateHandling() []error {
 		}
 	}
 	errs = append(errs, a.Scan.validate()...)
+	if err := a.Protection.CoreRules().Validate(); err != nil {
+		errs = append(errs, fmt.Errorf("protection: %w", err))
+	}
+	errs = append(errs, a.Learning.validate()...)
+	errs = append(errs, a.Rules.validate()...)
 	if _, err := web.NewRedirects(a.RedirectRules()); err != nil {
 		errs = append(errs, err)
 	}
