@@ -43,6 +43,7 @@ These are working assumptions, not owner decisions. They can change.
 - **Stored traffic:** values are masked before they are written to disk, and also when the WAF is unsure. Examples are deleted after a configurable time.
 - **Scanning:** only apps in the WAF's own configuration are scanned. The scanner only reads, never submits forms, and is rate limited.
 - **Updates:** detected by comparing the app's responses over time, or by a deploy signal to the admin API. Someone is notified when rules pause. New script bundles or server versions show on every page, so on their own they pause nothing. A changed form pauses the rules for the address it is sent to.
+- **Trusted proxies:** no forwarded address is believed unless the proxy that sent it is listed in `trusted_proxies`. A visitor could otherwise pose as many independent sources.
 - **Admin API:** reachable only locally by default. Another system that controls the WAF gets its own token with an access level, and fetches events by polling.
 - **Dependencies:** Go's standard library first, and few other libraries.
 

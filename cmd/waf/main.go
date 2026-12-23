@@ -1,7 +1,8 @@
 // Command waf is a reverse proxy and web application firewall that learns the
 // applications it protects.
 //
-// "waf api PATH" calls the admin API of a running WAF. Send SIGHUP to reload the configuration file without downtime.
+// "waf api PATH" calls the admin API of a running WAF. "waf sbom" lists what
+// the binary is built from. Send SIGHUP to reload the configuration file without downtime.
 package main
 
 import (
@@ -29,6 +30,13 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "api" {
 		if err := callAPI(os.Args[2:], os.Stdin, os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, "waf api:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "sbom" {
+		if err := writeSBOM(os.Args[2:], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "waf sbom:", err)
 			os.Exit(1)
 		}
 		return

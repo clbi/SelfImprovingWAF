@@ -107,11 +107,22 @@ func build(cfg *config.Config, log *slog.Logger, previous *runtime, svc *service
 		rt.retire()
 		return nil, errors.Join(errs...)
 	}
-	rt.handler = proxy.NewRouter(byDomain)
-	rt.plain = rt.handler
+	router := proxy.NewRouter(byDomain)
+	var plain http.Handler = router
 	if rt.tls != nil {
-		rt.plain = rt.tls.HTTPHandler(rt.handler)
+		redirect := rt.tls.HTTPHandler(router)
+		plain = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// A visitor who already uses HTTPS, up to a proxy in front of the
+			// WAF, would be redirected forever.
+			if proxy.ForwardedProto(r) == "https" {
+				router.ServeHTTP(w, r)
+				return
+			}
+			redirect.ServeHTTP(w, r)
+		})
 	}
+	trusted := proxy.TrustedProxies(cfg.TrustedNetworks())
+	rt.handler, rt.plain = trusted.Resolve(router), trusted.Resolve(plain)
 	return rt, nil
 }
 

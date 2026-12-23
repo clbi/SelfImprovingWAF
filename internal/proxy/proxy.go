@@ -15,13 +15,16 @@ import (
 // New returns a handler that forwards requests through transport, which decides
 // which upstream each one goes to. The Host header is passed on unchanged.
 // X-Forwarded-* headers from the client are replaced, so that a client cannot
-// fake its address.
+// fake its address. What a trusted proxy said is kept, see TrustedProxies.
 func New(transport http.RoundTripper, log *slog.Logger) http.Handler {
 	return &httputil.ReverseProxy{
 		Transport: transport,
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.Out.Host = r.In.Host
 			r.SetXForwarded()
+			if proto := ForwardedProto(r.In); proto != "" {
+				r.Out.Header.Set("X-Forwarded-Proto", proto)
+			}
 		},
 		ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {

@@ -21,9 +21,13 @@ import (
 // Config is the whole configuration file.
 type Config struct {
 	Listen Listen `yaml:"listen"`
-	TLS    TLS    `yaml:"tls"`
-	Admin  Admin  `yaml:"admin"`
-	Log    Log    `yaml:"log"`
+	// TrustedProxies are the proxies in front of the WAF, whose X-Forwarded-For
+	// and X-Forwarded-Proto headers are believed. The default is none.
+	TrustedProxies []Network `yaml:"trusted_proxies"`
+
+	TLS   TLS   `yaml:"tls"`
+	Admin Admin `yaml:"admin"`
+	Log   Log   `yaml:"log"`
 	// RuleInterval is how often rules are compared with the map. The default is
 	// a minute.
 	RuleInterval time.Duration `yaml:"rule_interval"`
@@ -164,6 +168,9 @@ func (c *Config) validate() error {
 	}
 	if c.Listen.HTTP == c.Listen.HTTPS {
 		fail("listen: http and https need different addresses")
+	}
+	for _, err := range c.validateTrustedProxies() {
+		fail("%w", err)
 	}
 	for _, err := range c.validateAdmin() {
 		fail("%w", err)
