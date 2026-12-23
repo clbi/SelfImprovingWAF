@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/clbi/SelfImprovingWAF/internal/blocklist"
+	"github.com/clbi/SelfImprovingWAF/internal/events"
 	"github.com/clbi/SelfImprovingWAF/internal/scanner"
 )
 
@@ -184,7 +185,7 @@ func depsOf(t *testing.T, f *fake, c *ConfigFile) Deps {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Deps{Apps: f, Map: f, Examples: f, Rules: f, Scanner: f, Deploys: f, Notifications: f, Events: NewEventLog(), Blocks: blocks, TrustedProxies: testProxies, Config: c}
+	return Deps{Apps: f, Map: f, Examples: f, Rules: f, Scanner: f, Deploys: f, Notifications: f, Events: events.NewLog(), Blocks: blocks, TrustedProxies: testProxies, Config: c}
 }
 
 func setup(t *testing.T, cfg Config) *fixture {

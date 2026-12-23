@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/clbi/SelfImprovingWAF/internal/blocklist"
+	"github.com/clbi/SelfImprovingWAF/internal/events"
 )
 
 const maxReasonLength = 500
@@ -62,12 +63,21 @@ func (s *API) addBlock(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	s.deps.Events.Add(blockEvent(events.BlockAdded, block, r))
 	status := http.StatusOK
 	if created {
 		status = http.StatusCreated
 	}
 	writeJSON(w, status, block)
 	return nil
+}
+
+func blockEvent(t events.Type, b blocklist.Block, r *http.Request) events.Event {
+	e := events.Event{Type: t, Target: b.Network.String(), By: callerOf(r).name, Message: b.Reason}
+	if !b.ExpiresAt.IsZero() {
+		e.ExpiresAt = &b.ExpiresAt
+	}
+	return e
 }
 
 func (s *API) removeBlock(w http.ResponseWriter, r *http.Request) error {
@@ -86,6 +96,7 @@ func (s *API) removeBlock(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	s.deps.Events.Add(blockEvent(events.BlockRemoved, block, r))
 	writeJSON(w, http.StatusOK, block)
 	return nil
 }

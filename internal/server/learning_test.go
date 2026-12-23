@@ -17,6 +17,7 @@ import (
 
 	"github.com/clbi/SelfImprovingWAF/internal/adminapi"
 	"github.com/clbi/SelfImprovingWAF/internal/appmap"
+	"github.com/clbi/SelfImprovingWAF/internal/events"
 	"github.com/clbi/SelfImprovingWAF/internal/rules"
 	"github.com/clbi/SelfImprovingWAF/internal/scanner"
 )
@@ -192,15 +193,23 @@ apps:
 		}
 	}
 
-	var events struct{ Items []adminapi.Event }
-	call("GET", "/v1/events", "", &events)
+	var happened struct{ Items []events.Event }
+	call("GET", "/v1/events?limit=1000", "", &happened)
 	reacted := map[string]bool{}
-	for _, e := range events.Items {
-		reacted[e.Source+" "+e.Kind+" "+e.Path] = len(e.Rules) == 1 && e.Client == "127.0.1.1"
+	for _, e := range happened.Items {
+		switch e.Type {
+		case events.RequestBlocked:
+			reacted[e.Source+" "+e.URI] = e.RuleID != "" && e.ClientIP == "127.0.1.1" && e.VHost == "a.test"
+		case events.RuleChanged:
+			reacted[e.Action+" by "+e.By] = e.RuleID != "" && e.App == "shop"
+		default:
+			reacted[string(e.Type)] = true
+		}
 	}
-	for _, want := range []string{"learned_rule blocked /orders", "access_rule blocked /admin"} {
+	for _, want := range []string{"learned_rule /orders", "access_rule /admin", "proposed by waf", "approved by person",
+		"scan_started", "scan_finished", "waf_started"} {
 		if !reacted[want] {
-			t.Errorf("no event %q in %+v", want, events.Items)
+			t.Errorf("no event %q in %+v", want, happened.Items)
 		}
 	}
 

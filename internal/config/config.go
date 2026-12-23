@@ -28,6 +28,8 @@ type Config struct {
 	TLS   TLS   `yaml:"tls"`
 	Admin Admin `yaml:"admin"`
 	Log   Log   `yaml:"log"`
+	// Syslog sends events to a log server.
+	Syslog Syslog `yaml:"syslog"`
 	// RuleInterval is how often rules are compared with the map. The default is
 	// a minute.
 	RuleInterval time.Duration `yaml:"rule_interval"`
@@ -140,6 +142,9 @@ func (c *Config) normalize() {
 	if c.Log.Format == "" {
 		c.Log.Format = "json"
 	}
+	if c.Syslog.AppName == "" {
+		c.Syslog.AppName = "waf"
+	}
 	if c.DataDir == "" {
 		c.DataDir = "/data"
 	}
@@ -173,6 +178,9 @@ func (c *Config) validate() error {
 		fail("%w", err)
 	}
 	for _, err := range c.validateAdmin() {
+		fail("%w", err)
+	}
+	for _, err := range c.validateSyslog() {
 		fail("%w", err)
 	}
 	if u := c.TLS.DirectoryURL; u != "" && !strings.HasPrefix(u, "https://") {

@@ -5,13 +5,15 @@ import (
 	"log/slog"
 	"path/filepath"
 	"slices"
+	"time"
 
-	"github.com/clbi/SelfImprovingWAF/internal/adminapi"
 	"github.com/clbi/SelfImprovingWAF/internal/appmap"
 	"github.com/clbi/SelfImprovingWAF/internal/blocklist"
 	"github.com/clbi/SelfImprovingWAF/internal/config"
+	"github.com/clbi/SelfImprovingWAF/internal/events"
 	"github.com/clbi/SelfImprovingWAF/internal/rules"
 	"github.com/clbi/SelfImprovingWAF/internal/scanner"
+	"github.com/clbi/SelfImprovingWAF/internal/syslog"
 )
 
 // services are the parts that live on when the configuration is reloaded,
@@ -21,8 +23,12 @@ type services struct {
 	log     *slog.Logger
 	scanner *scanner.Manager
 	rules   *rules.Store
-	events  *adminapi.EventLog
+	events  *events.Log
 	blocks  *blocklist.List
+
+	sender       *syslog.Sender // nil when events are not sent
+	senderConfig syslog.Config
+	sent         uint64 // the first event to send, when there is no sender
 }
 
 // newServices starts the services. What the scanner finds goes to the runtime
@@ -42,18 +48,22 @@ func newServices(dataDir string, log *slog.Logger, current func() *runtime) (*se
 		return nil, err
 	}
 	sink := &scanSink{log: log, current: current, forms: forms}
+	list := events.NewLog()
+	manager := scanner.NewManager(sink, scanner.FileStore{Dir: dir}, log)
+	manager.OnScan = func(app string, ended bool, err error) { list.Add(scanEvent(app, ended, err)) }
 	return &services{
 		dataDir: dataDir,
 		log:     log,
 		rules:   store,
-		events:  adminapi.NewEventLog(),
+		events:  list,
 		blocks:  blocks,
-		scanner: scanner.NewManager(sink, scanner.FileStore{Dir: dir}, log),
+		scanner: manager,
 	}, nil
 }
 
 // apply hands a new configuration to the services.
 func (s *services) apply(cfg *config.Config) {
+	s.applySyslog(cfg)
 	var targets []scanner.Target
 	for _, app := range cfg.Apps {
 		target, ok := app.ScanTarget()
@@ -74,7 +84,47 @@ func (s *services) apply(cfg *config.Config) {
 	}
 }
 
+// applySyslog replaces the sender if its settings have changed. The new one goes
+// on where the old one stopped.
+func (s *services) applySyslog(cfg *config.Config) {
+	settings, wanted := cfg.Syslog.SenderConfig()
+	if s.sender != nil && wanted && settings == s.senderConfig {
+		return
+	}
+	if s.sender != nil {
+		s.sent = s.sender.Stop()
+		s.sender = nil
+	}
+	if wanted {
+		s.sender, s.senderConfig = syslog.Start(settings, s.events, s.sent, s.log), settings
+	}
+}
+
+// syslogTimeout is how long the last events may take to send at shutdown.
+const syslogTimeout = 1500 * time.Millisecond
+
 func (s *services) close() { s.scanner.Close() }
+
+// sayGoodbye is called last, so that the log server gets every event.
+func (s *services) sayGoodbye() {
+	s.events.Add(events.Event{Type: events.Stopped})
+	if s.sender != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), syslogTimeout)
+		defer cancel()
+		s.sender.Finish(ctx)
+	}
+}
+
+func scanEvent(app string, ended bool, err error) events.Event {
+	e := events.Event{Type: events.ScanStarted, App: app}
+	if ended {
+		e.Type = events.ScanFinished
+		if err != nil {
+			e.Message = "The scan did not finish and will be tried again. See the WAF's log."
+		}
+	}
+	return e
+}
 
 // scanSink passes on what the scanner learns to the map and the rules.
 type scanSink struct {
