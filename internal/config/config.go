@@ -139,6 +139,11 @@ func (c *Config) normalize() {
 	if c.DataDir == "" {
 		c.DataDir = "/data"
 	}
+	for i := range c.Admin.Clients {
+		if c.Admin.Clients[i].Access == "" {
+			c.Admin.Clients[i].Access = adminapi.AccessRead
+		}
+	}
 	for _, app := range c.Apps {
 		for i, d := range app.Domains {
 			app.Domains[i] = strings.TrimSuffix(strings.ToLower(d), ".")

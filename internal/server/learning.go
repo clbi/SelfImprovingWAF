@@ -28,7 +28,9 @@ func (rt *runtime) buildLearning(cfg *config.Config, svc *services) error {
 		rt.onRetired = append(rt.onRetired, learner.Close)
 	}
 	source := ruleSource{rt.maps}
-	engine, err := rules.New(svc.rules, cfg.RulesConfig(),
+	settings := cfg.RulesConfig()
+	settings.OnBlock = func(b rules.Block) { svc.events.Add(ruleEvent(b)) }
+	engine, err := rules.New(svc.rules, settings,
 		rules.Sources{Parser: source, Map: source, Examples: source, Findings: source}, rt.log)
 	if err != nil {
 		return err

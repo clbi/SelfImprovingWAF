@@ -14,6 +14,11 @@ func (s *Server) buildAdmin(cfg *config.Config, rt *runtime) error {
 	if err != nil {
 		return err
 	}
+	if cfg.Admin.TLS != nil {
+		if rt.adminCert, err = cfg.Admin.TLS.Certificate(); err != nil {
+			return err
+		}
+	}
 	var apps appList
 	for _, app := range cfg.Apps {
 		apps = append(apps, adminapi.App{Name: app.Name, Domains: app.Domains, ApprovalMode: string(app.Rules.Mode())})
@@ -28,6 +33,7 @@ func (s *Server) buildAdmin(cfg *config.Config, rt *runtime) error {
 		Scanner:       adminScanner{rt, s.services.scanner},
 		Notifications: adminRules{rt},
 		Deploys:       s.services.scanner,
+		Events:        s.services.events,
 		Config:        s.file,
 	}, rt.log)
 	if err != nil {

@@ -14,6 +14,10 @@ tls:
 admin:
   listen: "127.0.0.1:9180"
   # token: {file: /run/secrets/waf-token} # or {env: WAF_TOKEN}
+  # Other systems get a token each. See "Connect another system" in docs/admin-api.md.
+  # clients:
+  #   - {name: soc, token: {file: /etc/waf/soc-token}, access: operate} # read, operate or full
+  # tls: {cert: /etc/waf/admin-cert.pem, key: /etc/waf/admin-key.pem}
 
 log:
   level: info # debug, info, warn or error
