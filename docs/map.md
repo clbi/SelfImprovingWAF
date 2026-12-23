@@ -10,7 +10,7 @@
 
 ## What counts as normal
 
-A fact is _confirmed_ once 3 independent sources have shown it. An endpoint is _learned_ when it is confirmed and has had 20 accepted requests. Both numbers are configurable. A source is a visitor's network: a /24 for public IPv4, a /48 for public IPv6, and a single address on private networks. An app behind another proxy or with a single user needs a lower number, because all its traffic comes from one source.
+A fact is _confirmed_ once 3 independent sources have shown it. An endpoint is _learned_ when it is confirmed and has had 20 accepted requests. Both numbers are configurable. A source is a visitor's network: a /24 for public IPv4, a /48 for public IPv6, and a single address on private networks. An app with a single user needs a lower number, because all its traffic comes from one source. When the WAF is behind another proxy, list that proxy in `trusted_proxies`, or all visitors count as one source.
 
 Ranges and lengths only move when enough sources have reached them, so one visitor who sends extreme values changes nothing.
 

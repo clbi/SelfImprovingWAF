@@ -3,6 +3,11 @@ listen:
   http: ":80"
   https: ":443"
 
+# Proxies in front of the WAF, such as a load balancer or a CDN. Only their
+# X-Forwarded-For and X-Forwarded-Proto headers are believed. Without this, all
+# visitors behind a proxy look like one, and nothing is learned from them.
+# trusted_proxies: [172.18.0.0/16, 192.0.2.10]
+
 # Public domains get certificates from Let's Encrypt automatically, which means
 # that you accept its terms of service. Turn it off for one app with https: false.
 # Wildcards, IP addresses and local names such as app.test stay on plain HTTP.
@@ -42,7 +47,7 @@ apps:
       exclusions:
         - {path: /editor, rules: [941100], params: [content]}
     # The map is learned from what enough independent visitors do. Lower the
-    # numbers for an app with few visitors, or behind another proxy.
+    # numbers for an app with few visitors.
     learning:
       min_sources: 3
       min_requests: 20

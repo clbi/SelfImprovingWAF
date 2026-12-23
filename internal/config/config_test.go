@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -67,6 +68,8 @@ func TestParseRejects(t *testing.T) {
 		"learning sources":  {"apps:\n  - {name: a, domains: [a.test], upstreams: ['http://a'], learning: {min_sources: 33}}", "learning.min_sources"},
 		"negative learning": {"apps:\n  - {name: a, domains: [a.test], upstreams: ['http://a'], learning: {retention: -1h}}", "learning"},
 		"bad network":       {"apps:\n  - {name: a, domains: [a.test], upstreams: ['http://a'], rules: {access_networks: [10.0.0.0]}}", "10.0.0.0"},
+		"bad proxy":         {"trusted_proxies: [traefik]\napps:\n" + ok, "traefik"},
+		"proxies everyone":  {"trusted_proxies: [0.0.0.0/0]\napps:\n" + ok, "trusts everyone"},
 		"bad level":         {"log: {level: loud}\napps:\n" + ok, "log.level"},
 		"bad address":       {"listen: {http: '80'}\napps:\n" + ok, "listen.http"},
 	}
@@ -77,6 +80,16 @@ func TestParseRejects(t *testing.T) {
 				t.Errorf("error = %v, want it to mention %q", err, tt.want)
 			}
 		})
+	}
+}
+
+func TestParseReadsTrustedProxies(t *testing.T) {
+	cfg, err := Parse([]byte("trusted_proxies: [10.1.2.3/8, 192.0.2.7, 'fd00::1']\n" + valid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprint(cfg.TrustedNetworks()); got != "[10.0.0.0/8 192.0.2.7/32 fd00::1/128]" {
+		t.Errorf("trusted networks = %s", got)
 	}
 }
 
