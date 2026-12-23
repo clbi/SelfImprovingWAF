@@ -16,7 +16,7 @@ var juiceShop = app{
 	Port:   3000,
 	Ready:  "/rest/admin/application-version",
 	Visit:  shop,
-	Found:  []string{"/ftp", "/metrics", "/api-docs/"},
+	Found:  []string{"/ftp", "/metrics", "/api-docs"},
 	Attacks: []attack{
 		{
 			Name: "log in as the administrator with SQL injection", Method: http.MethodPost, Path: "/rest/user/login",
@@ -37,9 +37,55 @@ var juiceShop = app{
 			Name: "store a script as an e-mail address", Method: http.MethodPost, Path: "/api/Users/",
 			ContentType: "application/json",
 			Body:        `{"email":"<iframe src=\"javascript:alert(` + "`xss`" + `)\">","password":"Hemligt-1"}`,
-			Status:      http.StatusCreated, Reveals: "",
+			Status:      http.StatusCreated,
 		},
 	},
+	Reject: []string{`"captcha"`}, // the answer to a random sum
+	Misuses: []misuse{
+		{
+			Name: "sign up as an administrator", Kind: "unknown_field", Endpoint: "POST /api/Users",
+			Status: http.StatusCreated,
+			Try: func(t *testing.T, v *visitor) int {
+				body := fmt.Sprintf(`{"email":"admin.%d@example.com","password":"Hemligt-1","role":"admin"}`, visitors.Add(1))
+				status, _ := v.do(t, http.MethodPost, "/api/Users/", "application/json", []byte(body))
+				return status
+			},
+		},
+		{
+			Name: "get money back for a negative number of products", Kind: "limits", Endpoint: "PUT /api/BasketItems/{id}",
+			Status: http.StatusOK,
+			Try: func(t *testing.T, v *visitor) int {
+				_, basket := signUp(t, v, int(visitors.Add(1)))
+				item := v.send(t, http.MethodPost, "/api/BasketItems/", http.StatusOK,
+					object{"ProductId": 1, "BasketId": fmt.Sprint(basket), "quantity": 1})
+				status, _ := v.do(t, http.MethodPut, fmt.Sprintf("/api/BasketItems/%d", item.number("data", "id")),
+					"application/json", []byte(`{"quantity":-100}`))
+				return status
+			},
+		},
+		{
+			Name: "read the app's internal figures", Kind: "access", Endpoint: "/metrics",
+			Status: http.StatusOK,
+			Try: func(t *testing.T, v *visitor) int {
+				status, _ := v.do(t, http.MethodGet, "/metrics", "", nil)
+				return status
+			},
+		},
+	},
+}
+
+// signUp creates an account, logs in and returns the e-mail address and basket.
+func signUp(t *testing.T, v *visitor, n int) (email string, basket int) {
+	t.Helper()
+	email = fmt.Sprintf("visitor.%d.%d@example.com", n, v.serial)
+	password := fmt.Sprintf("Hemligt-%d!#", n)
+	v.send(t, http.MethodPost, "/api/Users/", http.StatusCreated, object{
+		"email": email, "password": password, "passwordRepeat": password,
+		"securityQuestion": object{"id": 2, "question": "Mother's maiden name?"}, "securityAnswer": "Svensson",
+	})
+	login := v.send(t, http.MethodPost, "/rest/user/login", http.StatusOK, object{"email": email, "password": password})
+	v.token = login.text("authentication", "token")
+	return email, login.number("authentication", "bid")
 }
 
 // shop signs up, looks around, buys something and writes a few texts.
@@ -54,10 +100,6 @@ func shop(t *testing.T, v *visitor, n int) {
 	searches := []string{"apple", "banan", "fruit press", "juice, 1000 ml", "Kärnfri melon"}
 	streets := []string{"Storgatan 5 B, lgh 1102", "12 O'Connell Street", "Kungsgatan 44"}
 
-	email := fmt.Sprintf("visitor.%d.%d@example.com", n, v.serial)
-	password := fmt.Sprintf("Hemligt-%d!#", n)
-	question := object{"id": 2, "question": "Mother's maiden name?"}
-
 	for _, path := range []string{"/", "/main.js", "/styles.css", "/assets/i18n/en.json", "/rest/languages",
 		"/rest/admin/application-configuration", "/api/Challenges/?name=Score%20Board", "/api/Quantitys/",
 		"/api/SecurityQuestions/", "/rest/products/search?q="} {
@@ -67,13 +109,7 @@ func shop(t *testing.T, v *visitor, n int) {
 		v.get(t, "/rest/products/search?q="+escape(searches[(n+i)%len(searches)]))
 	}
 
-	v.send(t, http.MethodPost, "/api/Users/", http.StatusCreated, object{
-		"email": email, "password": password, "passwordRepeat": password,
-		"securityQuestion": question, "securityAnswer": "Svensson",
-	})
-	login := v.send(t, http.MethodPost, "/rest/user/login", http.StatusOK, object{"email": email, "password": password})
-	v.token = login.text("authentication", "token")
-	basket := login.number("authentication", "bid")
+	email, basket := signUp(t, v, n)
 	v.get(t, "/rest/user/whoami")
 
 	for i := range 2 {
