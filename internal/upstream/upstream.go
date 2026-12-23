@@ -62,7 +62,7 @@ type Config struct {
 	HealthCheck *HealthCheck
 
 	// ClientKey identifies the client for IPHash. The default is the IP
-	// address in RemoteAddr. Replace it when the WAF is behind another proxy.
+	// address in RemoteAddr.
 	ClientKey func(*http.Request) string
 
 	// Transport makes the actual requests. The default suits most upstreams.

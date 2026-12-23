@@ -8,10 +8,11 @@ The package `internal/adminapi` implements everything below.
 
 - The API has its own address, `127.0.0.1:9180` by default, and is never reachable through an app's domain. In a container, loopback means inside the container.
 - Any other address requires a bearer token of at least 32 characters, and the WAF does not start without one. If a token is configured, it is required on loopback too. Send it as `Authorization: Bearer TOKEN`.
-- The API speaks plain HTTP. On a network you do not trust, put it behind something that adds TLS, or the token can be read on the way.
+- Other systems get [a token each](#connect-another-system), with only the access they need.
+- The API speaks plain HTTP unless `admin.tls` names a certificate. Use it whenever the API is reachable over a network, or the tokens can be read on the way.
 - The `Host` header must be `localhost`, a loopback address, the configured address or one of the allowed hosts. Requests from web pages on other sites are refused.
 - Every change must have `Content-Type: application/json`, even without a body.
-- Every attempted change is logged with time, action, target and result.
+- Every attempted change is logged with time, action, target, result and who made it.
 
 ```sh
 curl http://localhost:9180/v1/status
@@ -28,6 +29,82 @@ docker exec waf /waf api -X POST -d '{"version": 3}' /v1/apps/shop/rules/RULE_ID
 ```
 
 `-d @-` reads the body from standard input, `-H` adds a header and `-i` shows the answer's headers.
+
+## Connect another system
+
+A system that monitors or controls the WAF, such as a security operations center, needs an address it can reach, a token of its own and a certificate to trust.
+
+1. Create a token and a certificate in the configuration folder. The WAF runs as user 65532, which must be able to read them.
+
+   ```sh
+   openssl rand -hex 32 > soc-token
+   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 365 \
+     -subj /CN=waf.internal -addext subjectAltName=DNS:waf.internal \
+     -keyout admin-key.pem -out admin-cert.pem
+   sudo chown 65532 soc-token admin-key.pem
+   ```
+
+2. Add this to `waf.yaml`:
+
+   ```yaml
+   admin:
+     listen: ":9180"
+     allowed_hosts: [waf.internal]
+     tls: {cert: /etc/waf/admin-cert.pem, key: /etc/waf/admin-key.pem}
+     clients:
+       - name: soc
+         token: {file: /etc/waf/soc-token}
+         access: operate
+   ```
+
+3. Restart the WAF with the port published, on an address that only the other system can reach: `-p 10.0.0.5:9180:9180`. Going from plain HTTP to HTTPS, or from loopback to all addresses, needs a restart. A renewed certificate and changed clients only need a reload.
+
+4. Give the other system the token and `admin-cert.pem`, and try it from there:
+
+   ```sh
+   curl --cacert admin-cert.pem -H "Authorization: Bearer $(cat soc-token)" https://waf.internal:9180/v1/status
+   ```
+
+| Access | Allows |
+| --- | --- |
+| `read` (default) | Everything that changes nothing, except reading the configuration. This includes examples, which hold real values from traffic |
+| `operate` | Also approve, reject and retire rules, start scans and send deploy signals |
+| `full` | Also read and replace the configuration, and delete examples. `admin.token` has this access |
+
+The log names the client in every change it makes. `waf api` uses `admin.token`, or else the client with the most access.
+
+### Follow events
+
+`GET /v1/events` lists requests that the WAF blocked or found suspicious, oldest first. Save `next_cursor` and send it as `cursor` the next time, for example every ten seconds. Unlike in other lists, it is always there. If `more` is true, there is more to read at once.
+
+```json
+{
+  "items": [
+    {
+      "id": "kXbYtDqWnRzLmPaE",
+      "time": "2026-01-31T12:00:00Z",
+      "app": "shop",
+      "kind": "blocked",
+      "source": "core_rules",
+      "client": "203.0.113.7",
+      "method": "GET",
+      "path": "/search",
+      "rules": ["942100"],
+      "fields": ["ARGS:q"],
+      "score": 5
+    }
+  ],
+  "next_cursor": "...",
+  "more": false,
+  "missed": false
+}
+```
+
+- `kind` is `blocked`, or `suspected` when the request matched core rules but was let through. `would_block` is true if only the app's `detect` mode saved it.
+- `source` is `core_rules`, `learned_rule` or `access_rule`. For the last two, `rules` has the ID of the rule in this API.
+- `id` is the reference that the visitor saw on the block page.
+- The latest 10,000 events are kept in memory. `missed` is true if events after your cursor are gone, because there were too many or because the WAF restarted. The WAF's log has all blocked requests.
+- Visitors choose the method, path and field names. Treat them as untrusted text, which can also hold private data.
 
 ## Common behaviour
 
@@ -56,6 +133,7 @@ docker exec waf /waf api -X POST -d '{"version": 3}' /v1/apps/shop/rules/RULE_ID
 | `GET /v1/apps/{app}/findings` | | List of findings, newest first |
 | `POST /v1/apps/{app}/scan` | | `202` when the scan has started |
 | `POST /v1/apps/{app}/deployed` | Optional `{"endpoints": ["GET /orders/{id}"]}` | `202` when the signal is received |
+| `GET /v1/events` | `app` | [Blocked and suspicious requests](#follow-events), oldest first |
 | `GET /v1/notifications` | | List of things to look at in all apps, newest first |
 | `GET /v1/config` | | The configuration file as YAML, with an `ETag` |
 | `PUT /v1/config` | The complete new configuration, with `If-Match` | `200` when the new configuration is in use |
@@ -100,6 +178,7 @@ The new configuration is checked, written to the file and then taken into use wi
 | 401 | `unauthorized` | The token is missing or wrong |
 | 403 | `host_not_allowed`, `foreign_origin` | See [Access](#access) |
 | 403 | `token_required` | The connection did not arrive on loopback, and no token is configured |
+| 403 | `insufficient_access` | The token is valid, but its access level does not allow this |
 | 404 | `unknown_app`, `not_found` | No such app, rule or address |
 | 405 | `method_not_allowed` | See the `Allow` header |
 | 409 | `rule_changed` | The rule is no longer at the given version |

@@ -21,7 +21,7 @@ var (
 )
 
 // Deps are the parts of the WAF that the API reads and controls. All of
-// the interfaces and Config are required. Implementations must be safe for concurrent use, and their errors
+// the interfaces, Events and Config are required. Implementations must be safe for concurrent use, and their errors
 // must not contain example values or secrets, because errors are logged.
 //
 // Methods that take an app are only called for apps that Apps returned.
@@ -37,6 +37,8 @@ type Deps struct {
 	Scanner       Scanner
 	Deploys       Deploys
 	Notifications Notifications
+	// Events must be the same one after a reload, or its events are lost.
+	Events *EventLog
 	// Config must be the same one after a reload, since it serializes changes.
 	Config *ConfigFile
 }

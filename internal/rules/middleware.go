@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"iter"
+	"net"
 	"net/http"
 	"net/netip"
 	"sync/atomic"
@@ -194,6 +195,16 @@ func (e *Engine) block(app string, w http.ResponseWriter, r *http.Request, it *i
 		args = append(args, "error", cause)
 	}
 	e.log.Warn("request blocked", args...)
+	if e.cfg.OnBlock != nil {
+		b := Block{ID: event, Time: e.store.now(), App: app, Client: r.RemoteAddr, Method: r.Method, Path: r.URL.Path, Kind: KindAccess}
+		if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+			b.Client = host
+		}
+		if it != nil {
+			b.Rule, b.Kind = it.id, it.kind
+		}
+		e.cfg.OnBlock(b)
+	}
 
 	h := w.Header()
 	h.Set("Content-Type", "text/plain; charset=utf-8")

@@ -30,11 +30,22 @@ type Config struct {
 	// AllowedHosts are names or IP addresses, without port, that clients may
 	// use in addition to localhost and the host in Listen.
 	AllowedHosts []string
-	// Token is the bearer token, already read from its file or environment
-	// variable. If it is set, it is required on loopback too.
+	// Token is the owner's bearer token, already read from its file or
+	// environment variable. It gives full access.
 	Token string
+	// Clients are other programs with tokens of their own. If there is a Token
+	// or a client, a token is required on loopback too.
+	Clients []Client
 	// MaxBodyBytes limits request bodies. Zero means 1 MiB.
 	MaxBodyBytes int64
+}
+
+// Client is a program that may use the API.
+type Client struct {
+	// Name is written to the log with every change the client makes.
+	Name   string
+	Token  string
+	Access Access
 }
 
 // API is the admin API as an http.Handler. It runs nothing in the background,
@@ -51,7 +62,7 @@ type API struct {
 // there is no token, in which case the WAF must not start.
 func New(cfg Config, deps Deps, log *slog.Logger) (*API, error) {
 	if deps.Apps == nil || deps.Map == nil || deps.Examples == nil || deps.Rules == nil ||
-		deps.Scanner == nil || deps.Deploys == nil || deps.Notifications == nil || deps.Config == nil {
+		deps.Scanner == nil || deps.Deploys == nil || deps.Notifications == nil || deps.Events == nil || deps.Config == nil {
 		return nil, errors.New("admin API: a dependency is missing")
 	}
 	if cfg.Listen == "" {

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -25,9 +26,11 @@ type runtime struct {
 	admin   http.Handler     // nil when the admin API is turned off
 	tls     *autotls.Manager // nil when no domain has HTTPS
 	apps    map[string]config.App
-	maps    map[string]*appmap.Learner // by app
-	rules   *rules.Engine
-	log     *slog.Logger
+	// adminCert is nil when the admin API has no TLS.
+	adminCert *tls.Certificate
+	maps      map[string]*appmap.Learner // by app
+	rules     *rules.Engine
+	log       *slog.Logger
 
 	onRetired []func() error // background work, stopped as soon as it is replaced
 	onDrained []func() error // resources, closed after the last request
@@ -88,7 +91,7 @@ func build(cfg *config.Config, log *slog.Logger, previous *runtime, svc *service
 	byDomain := map[string]http.Handler{}
 	var errs []error
 	for _, app := range cfg.Apps {
-		handler, err := rt.buildApp(app, log.With("app", app.Name))
+		handler, err := rt.buildApp(app, log.With("app", app.Name), svc)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("app %s: %w", app.Name, err))
 			continue
@@ -104,11 +107,22 @@ func build(cfg *config.Config, log *slog.Logger, previous *runtime, svc *service
 		rt.retire()
 		return nil, errors.Join(errs...)
 	}
-	rt.handler = proxy.NewRouter(byDomain)
-	rt.plain = rt.handler
+	router := proxy.NewRouter(byDomain)
+	var plain http.Handler = router
 	if rt.tls != nil {
-		rt.plain = rt.tls.HTTPHandler(rt.handler)
+		redirect := rt.tls.HTTPHandler(router)
+		plain = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// A visitor who already uses HTTPS, up to a proxy in front of the
+			// WAF, would be redirected forever.
+			if proxy.ForwardedProto(r) == "https" {
+				router.ServeHTTP(w, r)
+				return
+			}
+			redirect.ServeHTTP(w, r)
+		})
 	}
+	trusted := proxy.TrustedProxies(cfg.TrustedNetworks())
+	rt.handler, rt.plain = trusted.Resolve(router), trusted.Resolve(plain)
 	return rt, nil
 }
 
@@ -137,7 +151,7 @@ func (rt *runtime) buildTLS(cfg *config.Config, previous *runtime) error {
 	return nil
 }
 
-func (rt *runtime) buildApp(app config.App, log *slog.Logger) (http.Handler, error) {
+func (rt *runtime) buildApp(app config.App, log *slog.Logger, svc *services) (http.Handler, error) {
 	redirects, err := web.NewRedirects(app.RedirectRules())
 	if err != nil {
 		return nil, err
@@ -170,7 +184,7 @@ func (rt *runtime) buildApp(app config.App, log *slog.Logger) (http.Handler, err
 	if err != nil {
 		return nil, err
 	}
-	handler, err = rt.buildProtection(app, log, readOnce(handler))
+	handler, err = rt.buildProtection(app, log, svc.events, readOnce(handler))
 	if err != nil {
 		return nil, err
 	}

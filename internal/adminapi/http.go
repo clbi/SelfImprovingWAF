@@ -170,17 +170,25 @@ type page[T any] struct {
 	NextCursor string `json:"next_cursor,omitempty"`
 }
 
+func pageLimit(q url.Values) (int, error) {
+	v := q.Get("limit")
+	if v == "" {
+		return defaultLimit, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 || n > maxLimit {
+		return 0, errorf(http.StatusBadRequest, "invalid_query", "limit must be between 1 and %d", maxLimit)
+	}
+	return n, nil
+}
+
 // paginate sorts items by key and returns the page that limit and cursor ask
 // for. The cursor is the last key sent, so a page stays correct when items are
 // added or removed between requests.
 func paginate[T any](q url.Values, items []T, key func(T) string, newestFirst bool) (page[T], error) {
-	limit := defaultLimit
-	if v := q.Get("limit"); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 || n > maxLimit {
-			return page[T]{}, errorf(http.StatusBadRequest, "invalid_query", "limit must be between 1 and %d", maxLimit)
-		}
-		limit = n
+	limit, err := pageLimit(q)
+	if err != nil {
+		return page[T]{}, err
 	}
 	after, err := base64.RawURLEncoding.DecodeString(q.Get("cursor"))
 	if err != nil {

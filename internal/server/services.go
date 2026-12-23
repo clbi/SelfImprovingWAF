@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"path/filepath"
 
+	"github.com/clbi/SelfImprovingWAF/internal/adminapi"
 	"github.com/clbi/SelfImprovingWAF/internal/appmap"
 	"github.com/clbi/SelfImprovingWAF/internal/config"
 	"github.com/clbi/SelfImprovingWAF/internal/rules"
@@ -19,6 +20,7 @@ type services struct {
 	log     *slog.Logger
 	scanner *scanner.Manager
 	rules   *rules.Store
+	events  *adminapi.EventLog
 }
 
 // newServices starts the services. What the scanner finds goes to the runtime
@@ -38,6 +40,7 @@ func newServices(dataDir string, log *slog.Logger, current func() *runtime) (*se
 		dataDir: dataDir,
 		log:     log,
 		rules:   store,
+		events:  adminapi.NewEventLog(),
 		scanner: scanner.NewManager(sink, scanner.FileStore{Dir: dir}, log),
 	}, nil
 }
@@ -82,8 +85,8 @@ func (s *scanSink) RecordFinding(_ context.Context, f scanner.Finding) error {
 	if err := s.forms.record(f); err != nil {
 		return err
 	}
-	if f.Kind == scanner.KindExposed {
-		s.log.Warn("the scanner found a file that should probably not be reachable",
+	if f.Kind == scanner.KindExposed || f.Kind == scanner.KindListing {
+		s.log.Warn("the scanner found something that should probably not be reachable", "kind", f.Kind,
 			"app", f.App, "path", f.Path, "status", f.Status)
 	}
 	return learner.RecordFinding(appmap.Finding{

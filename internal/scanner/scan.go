@@ -100,7 +100,7 @@ func (s *session) observe(ctx context.Context, p string) (*observation, error) {
 	case strings.HasSuffix(r.mediaType, "json"):
 		o.ops, isAPI = parseOpenAPI(r.body)
 	}
-	o.page = Page{Kind: guessKind(p), Parts: s.fingerprint(r, o.doc, o.forms, isAPI)}
+	o.page = Page{Kind: kindOf(r, o.doc), Parts: s.fingerprint(r, o.doc, o.forms, isAPI)}
 	return o, nil
 }
 
