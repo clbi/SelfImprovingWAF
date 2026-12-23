@@ -21,6 +21,21 @@ docker kill --signal HUP waf
 
 If the new configuration is invalid, the WAF logs the error and keeps the previous one.
 
+### Without a container
+
+The WAF is one static binary, which also runs directly under systemd, for example in a small LXC. It does not need root.
+
+```sh
+CGO_ENABLED=0 go build -trimpath -o waf ./cmd/waf
+sudo install waf /usr/local/bin/
+sudo useradd --system --no-create-home --shell /usr/sbin/nologin waf
+sudo mkdir -p /etc/waf && sudo cp waf.yaml /etc/waf/
+sudo cp contrib/waf.service /etc/systemd/system/
+sudo systemctl enable --now waf
+```
+
+Set `data_dir: /var/lib/waf` in `waf.yaml`. Read the log with `journalctl -u waf`, and reload the configuration with `systemctl reload waf`. In an unprivileged LXC, turn on the `nesting` feature, which systemd needs to isolate the service.
+
 ### Behind another proxy
 
 If a load balancer, CDN or other proxy sends traffic to the WAF, list its addresses:
@@ -44,7 +59,7 @@ See what the WAF is doing through its [admin API](docs/admin-api.md), which is o
 docker exec waf /waf api /v1/status
 ```
 
-To let another system follow events and control the WAF over the network, see [Connect another system](docs/admin-api.md#connect-another-system).
+To let another system follow events and control the WAF over the network, see [Connect another system](docs/admin-api.md#connect-another-system). [Events](docs/events.md) can also be sent as syslog.
 
 Read the map of an app, and see which rules it has led to:
 

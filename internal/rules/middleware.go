@@ -246,7 +246,8 @@ func (e *Engine) block(app string, w http.ResponseWriter, r *http.Request, it *i
 	}
 	e.log.Warn("request blocked", args...)
 	if e.cfg.OnBlock != nil {
-		b := Block{ID: event, Time: e.store.now(), App: app, Client: r.RemoteAddr, Method: r.Method, Path: r.URL.Path, Kind: KindAccess}
+		b := Block{ID: event, Time: e.store.now(), App: app, Client: r.RemoteAddr, Method: r.Method, Path: r.URL.Path, Kind: KindAccess,
+			Host: r.Host, UserAgent: r.UserAgent(), Status: http.StatusForbidden}
 		if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 			b.Client = host
 		}

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/clbi/SelfImprovingWAF/internal/blocklist"
+	"github.com/clbi/SelfImprovingWAF/internal/events"
 )
 
 // Errors that the interfaces below return to get a specific answer. Any other
@@ -41,7 +42,7 @@ type Deps struct {
 	Deploys       Deploys
 	Notifications Notifications
 	// Events must be the same one after a reload, or its events are lost.
-	Events *EventLog
+	Events *events.Log
 	Blocks *blocklist.List
 	// TrustedProxies can not be blocked.
 	TrustedProxies []netip.Prefix

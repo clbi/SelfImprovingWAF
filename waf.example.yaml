@@ -24,6 +24,12 @@ admin:
   #   - {name: soc, token: {file: /etc/waf/soc-token}, access: operate} # read, operate or full
   # tls: {cert: /etc/waf/admin-cert.pem, key: /etc/waf/admin-key.pem}
 
+# Events, such as blocked requests, can be sent to a log server as syslog over
+# TLS. See docs/events.md.
+# syslog:
+#   address: "soc.internal:6514"
+#   ca: /etc/waf/ca.pem
+
 log:
   level: info # debug, info, warn or error
   format: json # json or text
