@@ -3,6 +3,7 @@ package adminapi
 import (
 	"context"
 	"errors"
+	"io"
 	"time"
 )
 
@@ -48,6 +49,9 @@ type Apps interface {
 // Map reads what has been learned about an app.
 type Map interface {
 	Map(ctx context.Context, app string) (AppMap, error)
+	// WriteMarkdown writes the map for a person to read. Names in the map come
+	// from traffic, so it must keep them from having any effect as Markdown.
+	WriteMarkdown(ctx context.Context, app string, w io.Writer) error
 	// Changes returns the changes after since, or all of them if since is zero.
 	Changes(ctx context.Context, app string, since time.Time) ([]MapChange, error)
 }
@@ -159,15 +163,36 @@ type ExampleField struct {
 
 // Rule is a learned rule or an access rule, enforced or not.
 type Rule struct {
-	ID          string      `json:"id"`
-	Version     int64       `json:"version"` // starts at 1
-	Kind        string      `json:"kind"`
-	State       string      `json:"state"`
-	Endpoint    string      `json:"endpoint,omitempty"`
-	Condition   string      `json:"condition"`
-	Explanation string      `json:"explanation"`
-	Evidence    Evidence    `json:"evidence"`
-	History     []RuleEvent `json:"history,omitempty"`
+	ID          string   `json:"id"`
+	Version     int64    `json:"version"` // starts at 1
+	Kind        string   `json:"kind"`
+	State       string   `json:"state"`
+	Endpoint    string   `json:"endpoint,omitempty"`
+	Condition   string   `json:"condition"`
+	Explanation string   `json:"explanation"`
+	Evidence    Evidence `json:"evidence"`
+	// Trial is what the rule would have blocked while it was not enforced.
+	Trial *Trial `json:"trial,omitempty"`
+	// Pending is a change to an enforced or paused rule. Approve and Reject
+	// decide on the change when there is one.
+	Pending *PendingChange `json:"pending,omitempty"`
+	History []RuleEvent    `json:"history,omitempty"`
+}
+
+// Trial counts what a rule would have done to live traffic.
+type Trial struct {
+	Since        time.Time `json:"since"`
+	Requests     int64     `json:"requests"`
+	WouldBlock   int64     `json:"would_block"`
+	Undetermined int64     `json:"undetermined"`
+}
+
+// PendingChange is a proposed change to a rule.
+type PendingChange struct {
+	Remove      bool   `json:"remove,omitempty"` // the map no longer supports the rule
+	Loosens     bool   `json:"loosens"`          // lets more requests through
+	Condition   string `json:"condition,omitempty"`
+	Explanation string `json:"explanation"`
 }
 
 // Evidence is what a rule is based on.

@@ -16,9 +16,9 @@ import (
 const (
 	fileName    = "map.json"
 	fileVersion = 1
-	// unconfirmedField replaces the name of a field that few visitors have
+	// UnconfirmedField replaces the name of a field that few visitors have
 	// sent, when an example is written to disk.
-	unconfirmedField = "{unconfirmed}"
+	UnconfirmedField = "{unconfirmed}"
 )
 
 type file struct {
@@ -125,12 +125,12 @@ func (c *core) confirmed() file {
 		for _, ex := range c.examples[e] {
 			out := ex.clone()
 			if out.MediaType != "" && cp.Behaviour.RequestTypes[out.MediaType] == nil {
-				out.MediaType = unconfirmedField
+				out.MediaType = UnconfirmedField
 			}
 			for i := range out.Inputs {
 				x := &out.Inputs[i]
 				if fd := e.Field(x.Location, x.Name); fd == nil || !fd.Seen.Confirmed {
-					x.Name = unconfirmedField
+					x.Name = UnconfirmedField
 					if !x.Masked {
 						x.mask()
 					}

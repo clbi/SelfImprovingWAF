@@ -6,7 +6,9 @@ import (
 	"net/url"
 	"path/filepath"
 
+	"github.com/clbi/SelfImprovingWAF/internal/appmap"
 	"github.com/clbi/SelfImprovingWAF/internal/config"
+	"github.com/clbi/SelfImprovingWAF/internal/rules"
 	"github.com/clbi/SelfImprovingWAF/internal/scanner"
 )
 
@@ -16,19 +18,32 @@ type services struct {
 	dataDir string
 	log     *slog.Logger
 	scanner *scanner.Manager
+	rules   *rules.Store
 }
 
-func newServices(dataDir string, log *slog.Logger) *services {
+// newServices starts the services. What the scanner finds goes to the runtime
+// that current returns at the time.
+func newServices(dataDir string, log *slog.Logger, current func() *runtime) (*services, error) {
+	store, err := rules.OpenStore(filepath.Join(dataDir, "rules"))
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Join(dataDir, "scanner")
+	forms, err := openForms(dir)
+	if err != nil {
+		return nil, err
+	}
+	sink := &scanSink{log: log, current: current, forms: forms}
 	return &services{
 		dataDir: dataDir,
 		log:     log,
-		scanner: scanner.NewManager(scanLog{log}, scanner.FileStore{Dir: filepath.Join(dataDir, "scanner")}, log),
-	}
+		rules:   store,
+		scanner: scanner.NewManager(sink, scanner.FileStore{Dir: dir}, log),
+	}, nil
 }
 
-// apply hands a new configuration to the services. If it fails, they carry on
-// with the previous one.
-func (s *services) apply(cfg *config.Config) error {
+// apply hands a new configuration to the services.
+func (s *services) apply(cfg *config.Config) {
 	var targets []scanner.Target
 	for _, app := range cfg.Apps {
 		target, ok := app.ScanTarget()
@@ -43,25 +58,53 @@ func (s *services) apply(cfg *config.Config) error {
 		}
 		targets = append(targets, target)
 	}
-	return s.scanner.SetTargets(targets)
+	// The configuration has been validated, so this is not expected to fail.
+	if err := s.scanner.SetTargets(targets); err != nil {
+		s.log.Error("the scanner keeps its previous settings", "error", err)
+	}
 }
 
 func (s *services) close() { s.scanner.Close() }
 
-// scanLog logs what the scanner learns, until the map can record it.
-type scanLog struct{ log *slog.Logger }
-
-func (l scanLog) RecordFinding(_ context.Context, f scanner.Finding) error {
-	level := slog.LevelDebug
-	if f.Kind == scanner.KindExposed {
-		level = slog.LevelWarn
-	}
-	l.log.Log(context.Background(), level, "scan finding",
-		"app", f.App, "kind", f.Kind, "method", f.Method, "path", f.Path, "status", f.Status)
-	return nil
+// scanSink passes on what the scanner learns to the map and the rules.
+type scanSink struct {
+	log     *slog.Logger
+	current func() *runtime
+	forms   *formStore
 }
 
-func (l scanLog) RecordUpdate(_ context.Context, u scanner.Update) error {
-	l.log.Info("the app was updated", "app", u.App, "trigger", u.Trigger, "changes", len(u.Changes))
-	return nil
+// RecordFinding implements scanner.Sink.
+func (s *scanSink) RecordFinding(_ context.Context, f scanner.Finding) error {
+	learner := s.current().maps[f.App]
+	if learner == nil || !f.Visited {
+		return nil
+	}
+	if err := s.forms.record(f); err != nil {
+		return err
+	}
+	if f.Kind == scanner.KindExposed {
+		s.log.Warn("the scanner found a file that should probably not be reachable",
+			"app", f.App, "path", f.Path, "status", f.Status)
+	}
+	return learner.RecordFinding(appmap.Finding{
+		Method: f.Method, Path: f.Path, Status: f.Status, ContentType: f.ContentType,
+		FoundAt: f.Time, Label: findingLabel(f.Kind),
+	})
+}
+
+// RecordUpdate implements scanner.Sink.
+func (s *scanSink) RecordUpdate(_ context.Context, u scanner.Update) error {
+	s.log.Info("the app was updated", "app", u.App, "trigger", u.Trigger, "changes", len(u.Changes))
+	var changes []rules.AppChange
+	for _, c := range u.Changes {
+		if c.Kind == scanner.ChangeAdded {
+			continue // nothing was learned about it before
+		}
+		change := rules.AppChange{Endpoint: rules.Endpoint{Path: c.Path}, Forms: s.forms.targets(u.App, c.Path)}
+		for _, part := range c.Parts {
+			change.Parts = append(change.Parts, string(part))
+		}
+		changes = append(changes, change)
+	}
+	return s.current().appUpdated(u.App, rules.UpdateFromScan, changes)
 }

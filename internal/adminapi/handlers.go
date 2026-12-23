@@ -1,6 +1,7 @@
 package adminapi
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"slices"
@@ -128,6 +129,16 @@ func (s *API) getMap(w http.ResponseWriter, r *http.Request, app string) error {
 	if _, err := parseQuery(r); err != nil {
 		return err
 	}
+	w.Header().Set("Vary", "Accept")
+	if prefersMarkdown(r.Header.Values("Accept")) {
+		var text bytes.Buffer
+		if err := s.deps.Map.WriteMarkdown(r.Context(), app, &text); err != nil {
+			return err
+		}
+		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+		w.Write(text.Bytes())
+		return nil
+	}
 	m, err := s.deps.Map.Map(r.Context(), app)
 	if err != nil {
 		return err
@@ -136,12 +147,6 @@ func (s *API) getMap(w http.ResponseWriter, r *http.Request, app string) error {
 	slices.SortFunc(m.Endpoints, func(a, b Endpoint) int {
 		return strings.Compare(a.Path+" "+a.Method, b.Path+" "+b.Method)
 	})
-	w.Header().Set("Vary", "Accept")
-	if prefersMarkdown(r.Header.Values("Accept")) {
-		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
-		w.Write(renderMap(m))
-		return nil
-	}
 	if m.Endpoints == nil {
 		m.Endpoints = []Endpoint{}
 	}

@@ -2,7 +2,7 @@
 
 Lets a person and other programs read the map, decide on rules and change settings while the WAF runs. Terms are defined in [CONTEXT.md](../CONTEXT.md).
 
-The package `internal/adminapi` implements everything below. The map, examples, findings, rules and notifications are not connected to the running WAF yet.
+The package `internal/adminapi` implements everything below.
 
 ## Access
 
@@ -61,6 +61,8 @@ docker exec waf /waf api -X POST -d '{"version": 3}' /v1/apps/shop/rules/RULE_ID
 ### Deciding on a rule
 
 `version` is the version of the rule you looked at. If the rule has changed since, the answer is `409` with the code `rule_changed`, and nothing happens. Read the rule again before deciding.
+
+A rule in force can have a `pending` change, because the app is used in a new way. Then `approve` and `reject` are about that change, and `loosens` says whether it lets more requests through. `trial` counts what a rule would have blocked while it was not enforced.
 
 ### Deploy signal
 

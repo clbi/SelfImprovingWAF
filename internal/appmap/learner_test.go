@@ -583,3 +583,24 @@ func BenchmarkMiddleware(b *testing.B) {
 		h.ServeHTTP(httptest.NewRecorder(), r)
 	}
 }
+
+func TestSecondUpdateBeforeAnyTrafficRestartsLearning(t *testing.T) {
+	l, err := Open(Config{App: "a", MinSources: 1, MinRequests: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	h := l.Middleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/x", nil))
+	for deadline := time.Now().Add(5 * time.Second); len(l.Snapshot().Endpoints) == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("nothing was learned")
+		}
+	}
+	l.Relearn("/x")
+	second := time.Now()
+	l.Relearn("/x")
+	if e := l.Snapshot().Endpoints[0]; e.LearningSince.Before(second) || e.State != StateRelearning {
+		t.Errorf("learning since %v in state %s, want after %v", e.LearningSince, e.State, second)
+	}
+}

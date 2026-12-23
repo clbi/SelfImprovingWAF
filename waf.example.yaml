@@ -35,6 +35,23 @@ apps:
       health_check:
         path: /
         interval: 10s
+    # Known attacks are blocked by the OWASP Core Rule Set. If it blocks something
+    # legitimate, the log names the rule, which can then be excluded.
+    protection:
+      mode: block # block, detect (only log) or off
+      exclusions:
+        - {path: /editor, rules: [941100], params: [content]}
+    # The map is learned from what enough independent visitors do. Lower the
+    # numbers for an app with few visitors, or behind another proxy.
+    learning:
+      min_sources: 3
+      min_requests: 20
+      retention: 720h
+    # Rules are made from the map. With approve, a person approves each one. With
+    # auto, a rule that tightens the protection can activate itself.
+    rules:
+      approval: approve
+      access_networks: [10.0.0.0/8, 192.168.0.0/16] # may reach /admin and such
     # The scanner looks for pages such as /admin and notices when the app is
     # updated. It is on by default, only reads, and never submits forms.
     scan:
