@@ -25,9 +25,15 @@ var (
 	cardRE   = regexp.MustCompile(`\b[0-9](?:[ -]?[0-9]){12,18}\b`)
 )
 
+// maxClassified is the length above which a value is just called text. It keeps
+// large values from slowing requests down.
+const maxClassified = 1024
+
 // classify says what a value looks like.
 func classify(v string) Kind {
 	switch {
+	case len(v) > maxClassified:
+		return KindText
 	case v == "":
 		return KindEmpty
 	case v == "true" || v == "false":

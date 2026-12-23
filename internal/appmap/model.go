@@ -190,7 +190,8 @@ type Evidence struct {
 	First   time.Time `json:"first,omitzero"`
 	Last    time.Time `json:"last,omitzero"`
 	// Confirmed is set once enough independent sources have shown the fact.
-	Confirmed bool `json:"confirmed,omitempty"`
+	Confirmed   bool      `json:"confirmed,omitempty"`
+	ConfirmedAt time.Time `json:"confirmedAt,omitzero"`
 	// Hashes identifies the sources while they are being counted. They are
 	// salted, and left out of snapshots.
 	Hashes []uint64 `json:"hashes,omitempty"`
@@ -258,7 +259,9 @@ func (ev *Evidence) addSources(hashes []uint64, need, track int) {
 		}
 	}
 	ev.Sources = len(ev.Hashes)
-	ev.Confirmed = ev.Confirmed || ev.Sources >= need
+	if !ev.Confirmed && ev.Sources >= need {
+		ev.Confirmed, ev.ConfirmedAt = true, ev.Last
+	}
 	if ev.Sources >= track {
 		ev.Hashes = nil
 	}
@@ -272,7 +275,9 @@ func (ev *Evidence) merge(o Evidence, need, track int) {
 	if o.Last.After(ev.Last) {
 		ev.Last = o.Last
 	}
-	ev.Confirmed = ev.Confirmed || o.Confirmed
+	if o.Confirmed && (!ev.Confirmed || o.ConfirmedAt.Before(ev.ConfirmedAt)) {
+		ev.Confirmed, ev.ConfirmedAt = true, o.ConfirmedAt
+	}
 	if o.Sources > len(o.Hashes) && o.Sources >= ev.Sources {
 		ev.Sources, ev.Hashes = o.Sources, nil
 		return
