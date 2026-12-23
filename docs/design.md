@@ -38,9 +38,11 @@ These are settled by the project owner.
 These are working assumptions, not owner decisions. They can change.
 
 - **Rules:** the approval mode is set per app and defaults to `approve`. Loosening always needs approval, except for the pause after an update.
+- **Ranges and lengths:** learned limits get 50% headroom, and numbers that look like identifiers get no range, so that ordinary growth is not blocked.
+- **Access rules:** a suggested rule allows loopback and private networks unless the app is configured with others.
 - **Stored traffic:** values are masked before they are written to disk, and also when the WAF is unsure. Examples are deleted after a configurable time.
 - **Scanning:** only apps in the WAF's own configuration are scanned. The scanner only reads, never submits forms, and is rate limited.
-- **Updates:** detected by comparing the app's responses over time, or by a deploy signal to the admin API. Someone is notified when rules pause.
+- **Updates:** detected by comparing the app's responses over time, or by a deploy signal to the admin API. Someone is notified when rules pause. New script bundles or server versions show on every page, so on their own they pause nothing. A changed form pauses the rules for the address it is sent to.
 - **Admin API:** reachable only locally by default.
 - **Dependencies:** Go's standard library first, and few other libraries.
 
