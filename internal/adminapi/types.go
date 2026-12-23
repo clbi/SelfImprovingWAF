@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/netip"
 	"time"
+
+	"github.com/clbi/SelfImprovingWAF/internal/blocklist"
 )
 
 // Errors that the interfaces below return to get a specific answer. Any other
@@ -21,7 +24,7 @@ var (
 )
 
 // Deps are the parts of the WAF that the API reads and controls. All of
-// the interfaces, Events and Config are required. Implementations must be safe for concurrent use, and their errors
+// the interfaces, Events, Blocks and Config are required. Implementations must be safe for concurrent use, and their errors
 // must not contain example values or secrets, because errors are logged.
 //
 // Methods that take an app are only called for apps that Apps returned.
@@ -39,6 +42,9 @@ type Deps struct {
 	Notifications Notifications
 	// Events must be the same one after a reload, or its events are lost.
 	Events *EventLog
+	Blocks *blocklist.List
+	// TrustedProxies can not be blocked.
+	TrustedProxies []netip.Prefix
 	// Config must be the same one after a reload, since it serializes changes.
 	Config *ConfigFile
 }

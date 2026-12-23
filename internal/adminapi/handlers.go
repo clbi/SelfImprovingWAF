@@ -45,6 +45,8 @@ func (s *API) routes() http.Handler {
 		"/v1/apps/{app}/deployed": {"POST": {AccessOperate, s.forApp(s.deployed)}},
 		"/v1/notifications":       {"GET": {AccessRead, s.getNotifications}},
 		"/v1/events":              {"GET": {AccessRead, s.getEvents}},
+		"/v1/blocks":              {"GET": {AccessRead, s.getBlocks}, "POST": {AccessOperate, s.addBlock}},
+		"/v1/blocks/{id}":         {"DELETE": {AccessOperate, s.removeBlock}},
 		"/v1/config":              {"GET": {AccessFull, s.getConfig}, "PUT": {AccessFull, s.putConfig}},
 		"/":                       {},
 	} {
