@@ -10,6 +10,10 @@ import (
 	"time"
 )
 
+// ErrScanRunning means that a full scan of the application is already running or
+// about to start.
+var ErrScanRunning = errors.New("scanner: a scan is already running")
+
 // Manager scans a set of applications: each one when it is added, then
 // regularly, and again when it has been updated.
 type Manager struct {
@@ -70,7 +74,7 @@ func (m *Manager) SetTargets(targets []Target) error {
 		ctx, cancel := context.WithCancel(context.Background())
 		w := &worker{
 			target: t, client: c, sink: m.sink, store: m.store, log: m.log.With("app", app),
-			cancel: cancel, done: make(chan struct{}), deploy: make(chan struct{}, 1),
+			cancel: cancel, done: make(chan struct{}), deploy: make(chan struct{}, 1), request: make(chan struct{}, 1),
 		}
 		m.workers[app] = w
 		go w.run(ctx)
@@ -92,6 +96,23 @@ func (m *Manager) AppUpdated(app string) error {
 	default: // one is already waiting
 	}
 	return nil
+}
+
+// StartScan asks for a full scan of app now instead of at the next regular time.
+// It returns at once, and the scan continues after ctx has ended. The scan has
+// the same limits as any other. If the application does not answer, it is tried
+// again at the next check.
+func (m *Manager) StartScan(ctx context.Context, app string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	w, ok := m.workers[app]
+	if !ok {
+		return fmt.Errorf("scanner: unknown app %q", app)
+	}
+	return w.requestScan()
 }
 
 // Close stops all scanning and waits for it to end. What is known about the
@@ -133,13 +154,41 @@ type worker struct {
 	done   chan struct{}
 	deploy chan struct{}
 
-	snapshot *Snapshot
+	mu       sync.Mutex
+	scanning bool          // a full scan is running
+	request  chan struct{} // holds a value while a requested scan is waiting
+
+	snapshot *Snapshot // only used by run
+}
+
+func (w *worker) requestScan() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.scanning || len(w.request) > 0 {
+		return ErrScanRunning
+	}
+	w.request <- struct{}{}
+	return nil
+}
+
+// setScanning marks the start or end of a full scan. A scan that starts also
+// answers a request that is waiting.
+func (w *worker) setScanning(scanning bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.scanning = scanning
+	if scanning {
+		select {
+		case <-w.request:
+		default:
+		}
+	}
 }
 
 func (w *worker) run(ctx context.Context) {
 	defer close(w.done)
 	defer w.client.close()
-	defer w.keepDeploy()
+	defer w.keepRequests()
 	snapshot, err := w.store.Load(w.target.App)
 	if err != nil {
 		w.log.Error("could not load scan state, starting over", "error", err)
@@ -161,6 +210,10 @@ func (w *worker) run(ctx context.Context) {
 		case <-w.deploy:
 			t.Stop()
 			trigger = TriggerDeploy
+		case <-w.request:
+			t.Stop()
+			trigger = TriggerCheck
+			w.makeScanDue()
 		case <-t.C:
 			trigger = TriggerCheck
 		}
@@ -176,8 +229,7 @@ func (w *worker) round(ctx context.Context, trigger Trigger) error {
 			w.log.Error("could not record update", "error", err)
 		}
 		// Whatever happens next, a full scan is due.
-		w.snapshot.ScannedAt = time.Time{}
-		w.save()
+		w.makeScanDue()
 	}
 	s, err := newSession(ctx, w.client, w.sink, w.log)
 	if err != nil {
@@ -204,6 +256,8 @@ func (w *worker) round(ctx context.Context, trigger Trigger) error {
 	if trigger == TriggerCheck {
 		trigger = TriggerScan
 	}
+	w.setScanning(true)
+	defer w.setScanning(false)
 	w.log.Info("scan started")
 	next, changes, err := s.scan(ctx, w.snapshot)
 	if err != nil {
@@ -224,16 +278,20 @@ func (w *worker) report(ctx context.Context, trigger Trigger, changes []Change) 
 	return w.sink.RecordUpdate(ctx, Update{App: w.target.App, Trigger: trigger, Changes: changes, Time: time.Now()})
 }
 
-// keepDeploy makes a full scan due after a restart, if a deploy was announced
-// that there was no time to act on.
-func (w *worker) keepDeploy() {
-	select {
-	case <-w.deploy:
-		if w.snapshot != nil {
-			w.snapshot.ScannedAt = time.Time{}
-			w.save()
-		}
-	default:
+// makeScanDue makes the next round, even after a restart, do a full scan.
+// Without a snapshot that already happens.
+func (w *worker) makeScanDue() {
+	if w.snapshot != nil {
+		w.snapshot.ScannedAt = time.Time{}
+		w.save()
+	}
+}
+
+// keepRequests makes a full scan due after a restart, if a deploy was announced
+// or a scan requested that there was no time to act on.
+func (w *worker) keepRequests() {
+	if len(w.deploy) > 0 || len(w.request) > 0 {
+		w.makeScanDue()
 	}
 }
 

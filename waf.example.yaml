@@ -1,13 +1,48 @@
 # Example configuration. Check a file with: waf -check -config waf.yaml
 listen:
   http: ":80"
+  https: ":443"
+
+# Public domains get certificates from Let's Encrypt automatically, which means
+# that you accept its terms of service. Turn it off for one app with https: false.
+# Wildcards, IP addresses and local names such as app.test stay on plain HTTP.
+tls:
+  email: "" # optional, told to Let's Encrypt
 
 log:
   level: info # debug, info, warn or error
   format: json # json or text
 
+# What the WAF needs to remember between restarts.
+data_dir: /data
+
 apps:
   - name: shop
     # "*.example.com" matches one label, such as www.example.com.
     domains: [shop.example.com]
+    # Several upstreams share the traffic. One that needs a bigger share is
+    # written as {url: "http://shop-2:3000", weight: 2}.
     upstreams: ["http://shop:3000"]
+    # Everything below is optional.
+    load_balancing:
+      policy: round_robin # round_robin, least_conn, random or ip_hash
+      health_check:
+        path: /
+        interval: 10s
+    # The scanner looks for pages such as /admin and notices when the app is
+    # updated. It is on by default, only reads, and never submits forms.
+    scan:
+      interval: 24h
+      exclude_paths: [/reports]
+    compress: true
+    redirects:
+      - {from: /old/*, to: "/new/{rest}", status: 301}
+    headers:
+      response:
+        remove: [X-Powered-By]
+        set: {X-Content-Type-Options: nosniff}
+
+  # An app can also be a folder of files instead of upstreams:
+  # - name: docs
+  #   domains: [docs.example.com]
+  #   static: {root: /srv/docs}

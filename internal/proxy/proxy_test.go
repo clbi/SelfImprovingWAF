@@ -10,9 +10,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/clbi/SelfImprovingWAF/internal/upstream"
 )
 
 func named(name string) http.Handler {
@@ -49,18 +51,24 @@ func TestRouterPicksAppByDomain(t *testing.T) {
 	}
 }
 
+func pool(t *testing.T, cfg upstream.Config) *upstream.Pool {
+	t.Helper()
+	p, err := upstream.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { p.Close() })
+	return p
+}
+
 // front starts an upstream app behind the proxy and the access log.
 func front(t *testing.T, app http.HandlerFunc) (*httptest.Server, *bytes.Buffer) {
 	t.Helper()
 	backend := httptest.NewServer(app)
 	t.Cleanup(backend.Close)
-	target, err := url.Parse(backend.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var logs bytes.Buffer
 	log := slog.New(slog.NewJSONHandler(&logs, nil))
-	srv := httptest.NewServer(AccessLog(log, NewUpstream(target, log)))
+	srv := httptest.NewServer(AccessLog(log, New(pool(t, upstream.Config{Upstreams: []upstream.Upstream{{URL: backend.URL}}}), log)))
 	t.Cleanup(srv.Close)
 	return srv, &logs
 }
@@ -83,21 +91,36 @@ func TestUpstreamKeepsHostAndReplacesForwardedHeaders(t *testing.T) {
 	}
 }
 
-func TestUpstreamDownGivesBadGateway(t *testing.T) {
+func TestUpstreamFailures(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	addr := ln.Addr().String()
 	ln.Close()
-	w := httptest.NewRecorder()
-	NewUpstream(&url.URL{Scheme: "http", Host: addr}, slog.New(slog.DiscardHandler)).
-		ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
-	if w.Code != http.StatusBadGateway {
-		t.Errorf("status = %d, want 502", w.Code)
+	ask := func(transport http.RoundTripper) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		New(transport, slog.New(slog.DiscardHandler)).ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+		if strings.Contains(w.Body.String(), addr) {
+			t.Error("the answer reveals the upstream address")
+		}
+		return w
 	}
-	if strings.Contains(w.Body.String(), addr) {
-		t.Error("the answer reveals the upstream address")
+
+	cfg := upstream.Config{Upstreams: []upstream.Upstream{{URL: "http://" + addr}}}
+	if w := ask(pool(t, cfg)); w.Code != http.StatusBadGateway {
+		t.Errorf("status = %d for an upstream that is down, want 502", w.Code)
+	}
+
+	cfg.HealthCheck = &upstream.HealthCheck{Interval: time.Millisecond, UnhealthyAfter: 1}
+	checked := pool(t, cfg)
+	for deadline := time.Now().Add(5 * time.Second); checked.Status()[0].Healthy; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the health check never failed")
+		}
+	}
+	if w := ask(checked); w.Code != http.StatusServiceUnavailable {
+		t.Errorf("status = %d with no healthy upstream, want 503", w.Code)
 	}
 }
 

@@ -8,7 +8,7 @@ Copy `waf.example.yaml` to `waf.yaml`, point it at your app, and start the conta
 
 ```sh
 docker build -t waf .
-docker run --name waf -p 80:80 -v "$PWD:/etc/waf:ro" -v waf-data:/data waf
+docker run --name waf -p 80:80 -p 443:443 -v "$PWD:/etc/waf:ro" -v waf-data:/data waf
 ```
 
 Mount the folder, not the single file. Many editors replace a file when they save, and the container would keep seeing the old one.

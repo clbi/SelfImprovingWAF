@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"net/netip"
-	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -19,14 +18,21 @@ import (
 // Config is the whole configuration file.
 type Config struct {
 	Listen Listen `yaml:"listen"`
+	TLS    TLS    `yaml:"tls"`
 	Log    Log    `yaml:"log"`
-	Apps   []App  `yaml:"apps"`
+	// DataDir holds everything the WAF needs to remember. It must survive
+	// restarts. The default is /data. Changing it needs a restart.
+	DataDir string `yaml:"data_dir"`
+	Apps    []App  `yaml:"apps"`
 }
 
 // Listen holds the addresses the WAF accepts traffic on.
 type Listen struct {
 	// HTTP is a host:port address. The default is ":80".
 	HTTP string `yaml:"http"`
+	// HTTPS is a host:port address, only used when an app has HTTPS. The
+	// default is ":443".
+	HTTPS string `yaml:"https"`
 }
 
 // Log controls what is logged and how.
@@ -45,27 +51,25 @@ type App struct {
 	// Domains are the host names that belong to the app. "*.example.com"
 	// matches exactly one label in place of the star.
 	Domains []string `yaml:"domains"`
-	// Upstreams are the base URLs of the application's servers.
+	// HTTPS decides whether the app gets certificates and sends plain HTTP to
+	// HTTPS. When it is left out, that happens for every domain that can get a
+	// certificate, and the rest stay on plain HTTP.
+	HTTPS *bool `yaml:"https"`
+	// Upstreams are the application's servers. An app has either upstreams or
+	// static files.
 	Upstreams []Upstream `yaml:"upstreams"`
-}
-
-// Upstream is the base URL of an application server, such as http://shop:3000.
-type Upstream struct {
-	*url.URL
-}
-
-// UnmarshalYAML parses the URL.
-func (u *Upstream) UnmarshalYAML(node *yaml.Node) error {
-	var s string
-	if err := node.Decode(&s); err != nil {
-		return err
-	}
-	parsed, err := url.Parse(s)
-	if err != nil {
-		return fmt.Errorf("line %d: upstream is not a valid URL", node.Line)
-	}
-	u.URL = parsed
-	return nil
+	// LoadBalancing controls how requests are spread over the upstreams.
+	LoadBalancing LoadBalancing `yaml:"load_balancing"`
+	// Static serves files from a directory instead of using upstreams.
+	Static *Static `yaml:"static"`
+	// Compress turns on gzip compression of responses.
+	Compress bool `yaml:"compress"`
+	// Redirects are tried in order, and the first match wins.
+	Redirects []Redirect `yaml:"redirects"`
+	// Headers are changed on the way to the app and back.
+	Headers Headers `yaml:"headers"`
+	// Scan controls the scanner, which is on unless it is turned off.
+	Scan Scan `yaml:"scan"`
 }
 
 // Load reads and validates the file at path.
@@ -107,11 +111,17 @@ func (c *Config) normalize() {
 	if c.Listen.HTTP == "" {
 		c.Listen.HTTP = ":80"
 	}
+	if c.Listen.HTTPS == "" {
+		c.Listen.HTTPS = ":443"
+	}
 	if c.Log.Level == "" {
 		c.Log.Level = "info"
 	}
 	if c.Log.Format == "" {
 		c.Log.Format = "json"
+	}
+	if c.DataDir == "" {
+		c.DataDir = "/data"
 	}
 	for _, app := range c.Apps {
 		for i, d := range app.Domains {
@@ -127,6 +137,15 @@ func (c *Config) validate() error {
 
 	if !validAddress(c.Listen.HTTP) {
 		fail("listen.http: %q is not a host:port address", c.Listen.HTTP)
+	}
+	if !validAddress(c.Listen.HTTPS) {
+		fail("listen.https: %q is not a host:port address", c.Listen.HTTPS)
+	}
+	if c.Listen.HTTP == c.Listen.HTTPS {
+		fail("listen: http and https need different addresses")
+	}
+	if u := c.TLS.DirectoryURL; u != "" && !strings.HasPrefix(u, "https://") {
+		fail("tls.directory_url: %q is not an https address", u)
 	}
 	switch c.Log.Level {
 	case "debug", "info", "warn", "error":
@@ -158,6 +177,9 @@ func (c *Config) validate() error {
 		if len(app.Domains) == 0 {
 			fail("%s: at least one domain is needed", where)
 		}
+		for _, err := range app.validateHandling() {
+			fail("%s: %w", where, err)
+		}
 		for _, d := range app.Domains {
 			if !validDomain(d) {
 				fail("%s: %q is not a valid domain (leave out scheme and port, and write international names in their xn-- form)", where, d)
@@ -167,13 +189,8 @@ func (c *Config) validate() error {
 				fail("%s: domain %q is used more than once", where, d)
 			}
 			owners[d] = app.Name
-		}
-		if len(app.Upstreams) != 1 {
-			fail("%s: exactly one upstream is needed", where)
-		}
-		for _, u := range app.Upstreams {
-			if !validUpstream(u.URL) {
-				fail("%s: an upstream must look like http://host:port, with no path, query or credentials", where)
+			if app.HTTPS != nil && *app.HTTPS && !canHaveCertificate(d) {
+				fail("%s: https is on, but %q cannot get a certificate automatically (leave https out to serve it over plain HTTP)", where, d)
 			}
 		}
 	}
@@ -219,9 +236,4 @@ func validAddress(a string) bool {
 	}
 	_, err = strconv.ParseUint(port, 10, 16)
 	return err == nil
-}
-
-func validUpstream(u *url.URL) bool {
-	return u != nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" &&
-		(u.Path == "" || u.Path == "/") && u.RawQuery == "" && u.Fragment == "" && u.User == nil
 }
