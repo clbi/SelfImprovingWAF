@@ -1,0 +1,5 @@
+/waf
+/bin/
+/data/
+*.test
+*.out
