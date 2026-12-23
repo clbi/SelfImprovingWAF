@@ -11,3 +11,7 @@ The five default triage labels, unchanged. See `docs/agents/triage-labels.md`.
 ### Domain docs
 
 Single-context: one `CONTEXT.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+
+### Design
+
+What the WAF does, what is decided and what is only assumed: `docs/design.md`.

@@ -1,0 +1,51 @@
+# Design
+
+The WAF is a slim Go container that sits in front of one or more apps. It blocks known attacks, and builds a readable map of each app that learned rules are generated from. Terms are defined in [CONTEXT.md](../CONTEXT.md).
+
+```mermaid
+flowchart LR
+  T[Normal traffic] --> M[Map of the app]
+  S[Scanner] --> M
+  M --> P[Rule proposals, replayed against examples]
+  P --> R[Active rules, blocking]
+  U[App is updated] -->|new scan| S
+  U -->|affected learned rules pause| R
+```
+
+## Decisions
+
+These are settled by the project owner.
+
+| Topic | Decision |
+| --- | --- |
+| Foundation | Our own Go code, not built on Caddy |
+| Known attacks | Coraza with the OWASP Core Rule Set |
+| Purpose | Both protect the app and explain it |
+| Approval of rules | Configurable |
+| Stored traffic | Real values, with sensitive fields masked |
+| What to learn from | All traffic, but only what many independent sources do and what does not look like an attack |
+| Scanning | Automatic when an app is added, then regularly. Looks for things such as `/admin` |
+| App updates | Detected by the WAF. Affected learned rules only log until they are relearned |
+
+## First version
+
+- **Included:** automatic HTTPS, multiple domains, reload without downtime, redirects and header changes, response compression, load balancing with health checks, static files, admin API
+- **Basics:** reverse proxy, configuration file, logging
+- **Later:** password protection of pages, HTTP/3
+
+## Assumptions
+
+These are working assumptions, not owner decisions. They can change.
+
+- **Rules:** the approval mode is set per app and defaults to `approve`. Loosening always needs approval, except for the pause after an update.
+- **Stored traffic:** values are masked before they are written to disk, and also when the WAF is unsure. Examples are deleted after a configurable time.
+- **Scanning:** only apps in the WAF's own configuration are scanned. The scanner only reads, never submits forms, and is rate limited.
+- **Updates:** detected by comparing the app's responses over time, or by a deploy signal to the admin API. Someone is notified when rules pause.
+- **Admin API:** reachable only locally by default.
+- **Dependencies:** Go's standard library first, and few other libraries.
+
+## Open questions
+
+- How many independent sources are needed before something counts as normal?
+- Is a web interface for the map needed in the first version, or is the admin API enough?
+- Which app is tested against first?
