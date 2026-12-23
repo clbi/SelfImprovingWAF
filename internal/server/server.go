@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/clbi/SelfImprovingWAF/internal/config"
-	"github.com/clbi/SelfImprovingWAF/internal/proxy"
 )
 
 // retireTimeout is how long requests on an address that a reload removed may
@@ -39,13 +38,6 @@ type listener struct {
 	addr net.Addr
 }
 
-// runtime is everything that is built from one configuration.
-type runtime struct {
-	handler http.Handler
-	log     *slog.Logger
-	close   func()
-}
-
 // New returns a server that serves nothing until Apply is called.
 func New(logOutput io.Writer) *Server {
 	return &Server{logOutput: logOutput, listeners: map[string]*listener{}}
@@ -60,13 +52,16 @@ func (s *Server) Apply(cfg *config.Config) error {
 		return errors.New("the server is shut down")
 	}
 
-	next := s.build(cfg)
+	next, err := build(cfg, newLogger(cfg.Log, s.logOutput))
+	if err != nil {
+		return err
+	}
 	addr := cfg.Listen.HTTP
 	var opened net.Listener
 	if s.listeners[addr] == nil {
 		ln, err := net.Listen("tcp", addr)
 		if err != nil {
-			next.close()
+			next.retire()
 			return fmt.Errorf("listen on %s: %w", addr, err)
 		}
 		opened = ln
@@ -84,7 +79,7 @@ func (s *Server) Apply(cfg *config.Config) error {
 		}
 	}
 	if previous != nil {
-		previous.close()
+		previous.retire()
 	}
 	next.log.Info("configuration applied", "apps", len(cfg.Apps), "http", addr)
 	return nil
@@ -112,34 +107,20 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		}
 	}
 	clear(s.listeners)
+	if rt := s.current.Load(); rt != nil {
+		rt.retire()
+	}
 	return errors.Join(errs...)
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	s.current.Load().handler.ServeHTTP(w, r)
-}
-
-func (s *Server) build(cfg *config.Config) *runtime {
-	log := newLogger(cfg.Log, s.logOutput)
-	byDomain := map[string]http.Handler{}
-	var upstreams []*proxy.Upstream
-	for _, app := range cfg.Apps {
-		appLog := log.With("app", app.Name)
-		upstream := proxy.NewUpstream(app.Upstreams[0].URL, appLog)
-		upstreams = append(upstreams, upstream)
-		handler := proxy.AccessLog(appLog, upstream)
-		for _, d := range app.Domains {
-			byDomain[d] = handler
+	for {
+		// Only fails if a reload retired the runtime since it was loaded.
+		if rt := s.current.Load(); rt.acquire() {
+			defer rt.release()
+			rt.handler.ServeHTTP(w, r)
+			return
 		}
-	}
-	return &runtime{
-		handler: proxy.NewRouter(byDomain),
-		log:     log,
-		close: func() {
-			for _, u := range upstreams {
-				u.Close()
-			}
-		},
 	}
 }
 

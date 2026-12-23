@@ -1,12 +1,17 @@
 package server
 
 import (
+	"compress/gzip"
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -16,8 +21,14 @@ import (
 
 func configFor(t *testing.T, addr, upstream string) *config.Config {
 	t.Helper()
+	return parse(t, addr, "upstreams: ['"+upstream+"']")
+}
+
+// parse returns a configuration with one app that has the given settings.
+func parse(t *testing.T, addr, settings string) *config.Config {
+	t.Helper()
 	cfg, err := config.Parse(fmt.Appendf(nil,
-		"listen: {http: '%s'}\napps:\n  - {name: a, domains: [a.test], upstreams: ['%s']}\n", addr, upstream))
+		"listen: {http: '%s'}\napps:\n  - {name: a, domains: [a.test], %s}\n", addr, settings))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,5 +164,86 @@ func TestFailedApplyKeepsServing(t *testing.T) {
 	}
 	if body, err := get(http.DefaultClient, addr); err != nil || body != "one" {
 		t.Errorf("got %q, %v after a failed Apply", body, err)
+	}
+}
+
+func TestAppFeaturesWorkTogether(t *testing.T) {
+	page := strings.Repeat("hello ", 1000)
+	backend := app(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		w.Header().Set("Server", "secret/1.0")
+		io.WriteString(w, r.Header.Get("X-Added")+page)
+	})
+	addr := freeAddr(t)
+	start(t, parse(t, addr, "upstreams: ['"+backend+"'], compress: true, "+
+		"redirects: [{from: /old, to: /new}], "+
+		"headers: {request: {set: {X-Added: yes-}}, response: {remove: [Server]}}"))
+
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	do := func(path string) *http.Response {
+		req, _ := http.NewRequest("GET", "http://"+addr+path, nil)
+		req.Host = "a.test"
+		req.Header.Set("Accept-Encoding", "gzip")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { resp.Body.Close() })
+		return resp
+	}
+
+	resp := do("/")
+	if resp.Header.Get("Content-Encoding") != "gzip" || resp.Header.Get("Server") != "" {
+		t.Fatalf("headers = %v", resp.Header)
+	}
+	zr, err := gzip.NewReader(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body, err := io.ReadAll(zr); err != nil || string(body) != "yes-"+page {
+		t.Errorf("read %d bytes, %v", len(body), err)
+	}
+	if resp := do("/old"); resp.StatusCode != http.StatusFound || resp.Header.Get("Location") != "/new" {
+		t.Errorf("redirect gave %d to %q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+}
+
+func TestStaticAppIsServedAndReplaced(t *testing.T) {
+	addr := freeAddr(t)
+	site := func(content string) *config.Config {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return parse(t, addr, "static: {root: '"+dir+"'}")
+	}
+	s := start(t, site("one"))
+	if body, err := get(http.DefaultClient, addr); err != nil || body != "one" {
+		t.Errorf("got %q, %v", body, err)
+	}
+	if err := s.Apply(site("two")); err != nil {
+		t.Fatal(err)
+	}
+	if body, err := get(http.DefaultClient, addr); err != nil || body != "two" {
+		t.Errorf("got %q, %v after a reload", body, err)
+	}
+}
+
+func TestRuntimeClosesAfterItsLastRequest(t *testing.T) {
+	closed := false
+	rt := &runtime{onDrained: []func() error{func() error { closed = true; return nil }}, log: slog.New(slog.DiscardHandler)}
+	if !rt.acquire() {
+		t.Fatal("a new runtime cannot be used")
+	}
+	rt.retire()
+	if closed {
+		t.Error("closed while a request was in progress")
+	}
+	if rt.acquire() {
+		t.Error("a retired runtime accepted a request")
+	}
+	rt.release()
+	if !closed {
+		t.Error("not closed after the last request")
 	}
 }
