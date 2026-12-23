@@ -11,34 +11,25 @@ import (
 	"time"
 )
 
-// configuration has shorter times than normal, so that the test does not have
-// to wait for days.
-const configuration = `
-listen: {http: "LISTEN"}
-admin: {listen: "ADMIN"}
-log: {level: debug}
-rule_interval: 200ms
-apps:
-  - name: app
-    domains: [DOMAIN]
-    upstreams: ["http://UPSTREAM"]
-    scan: {check_interval: 2s, request_interval: 5ms, confirm_delay: 500ms}
-    learning: {min_sources: 3, min_requests: 5}
-    # Visitors come from 127.0.1.0/24, which is not allowed here.
-    rules: {access_networks: [127.0.0.0/24], min_sources: 3, relearn_period: 5s}
-`
-
 const sources = 6
+
+// enough is how many visits it takes for learned ranges to stop growing, which
+// they must do before they become rules.
+const enough = 3 * sources
+
+// accessRules begins the settings for rules. Visitors come from 127.0.1.0/24,
+// which access rules must not let in.
+const accessRules = "rules: {access_networks: [127.0.0.0/24], min_sources: 3"
 
 // TestWAF follows one app from the day it is put behind the WAF until it has
 // been updated. The steps build on each other.
 func TestWAF(t *testing.T) {
+	t.Parallel()
 	protected := startApp(t)
-	w := startWAF(t, protected.address)
+	w := startWAF(t, protected.address, settings{App: accessRules + ", relearn_period: 5s}"})
 
 	step(t, "visitors can use the app", func(t *testing.T) {
-		// Enough for the learned ranges to stop growing.
-		for n := range 3 * sources {
+		for n := range enough {
 			target.Visit(t, w.visitor(n%sources+1), n)
 		}
 	})
@@ -104,9 +95,7 @@ func TestWAF(t *testing.T) {
 		}
 		var approve []object
 		for _, r := range proposed {
-			if slices.ContainsFunc(target.Reject, func(name string) bool {
-				return r.text("kind") == "limits" && strings.Contains(r.text("explanation"), name)
-			}) {
+			if turnedDown(r) {
 				continue
 			}
 			t.Logf("approving %s %s: %s", r.text("kind"), r.text("endpoint"), r.text("explanation"))
@@ -124,6 +113,42 @@ func TestWAF(t *testing.T) {
 		tryAll(t, w, func(misuse) int { return http.StatusForbidden })
 		for n := range sources {
 			target.Visit(t, w.visitor(n+10), n+2*sources)
+		}
+	})
+
+	step(t, "a restart forgets nothing", func(t *testing.T) {
+		before, err := w.learned()
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.restart(t, "TERM")
+		after, err := w.learned()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for endpoint, requests := range before {
+			if after[endpoint] < requests {
+				t.Errorf("%s had %d requests before the restart and %d after", endpoint, requests, after[endpoint])
+			}
+		}
+		tryAll(t, w, func(misuse) int { return http.StatusForbidden })
+		target.Visit(t, w.visitor(10), 4*sources)
+
+		// Decisions must also survive when there is no time to save.
+		w.restart(t, "KILL")
+		tryAll(t, w, func(misuse) int { return http.StatusForbidden })
+	})
+
+	step(t, "secrets are not stored", func(t *testing.T) {
+		w.restart(t, "TERM") // saves the map
+		stored := docker(t, "cp", w.id+":/data", "-")
+		if !strings.Contains(stored, "/rest/products/search") {
+			t.Fatal("the map was not found in the stored data")
+		}
+		for _, secret := range target.Secrets {
+			if strings.Contains(stored, secret) {
+				t.Errorf("the stored data contains %q", secret)
+			}
 		}
 	})
 
@@ -190,6 +215,33 @@ func (w *waf) rules(state string) ([]object, error) {
 	var list struct{ Items []object }
 	_, err := w.call(http.MethodGet, "/v1/apps/app/rules?limit=1000&state="+state, nil, &list)
 	return list.Items, err
+}
+
+// decide approves or rejects a rule.
+func (w *waf) decide(rule object, decision string) error {
+	path := "/v1/apps/app/rules/" + rule.text("id") + "/" + decision
+	_, err := w.call(http.MethodPost, path, object{"version": rule["version"]}, nil)
+	return err
+}
+
+// turnedDown reports whether a person would reject the proposal.
+func turnedDown(rule object) bool {
+	return rule.text("kind") == "limits" && slices.ContainsFunc(target.Reject, func(name string) bool {
+		return strings.Contains(rule.text("explanation"), name)
+	})
+}
+
+// learned returns how many requests each endpoint on the map has had.
+func (w *waf) learned() (map[string]int, error) {
+	var m struct{ Endpoints []object }
+	if _, err := w.call(http.MethodGet, "/v1/apps/app/map", nil, &m); err != nil {
+		return nil, err
+	}
+	requests := map[string]int{}
+	for _, e := range m.Endpoints {
+		requests[e.text("method")+" "+e.text("path")] = e.number("requests")
+	}
+	return requests, nil
 }
 
 // rule returns the rule that should stop m, if it is in the given state.
