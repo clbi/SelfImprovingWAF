@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/clbi/SelfImprovingWAF/internal/events"
 )
 
 var ruleStates = []string{"proposed", "active", "paused", "rejected", "retired"}
@@ -438,6 +440,7 @@ func (s *API) putConfig(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	s.deps.Events.Add(events.Event{Type: events.ConfigChanged, By: callerOf(r).name})
 	w.Header().Set("ETag", etag)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "reloaded"})
 	return nil

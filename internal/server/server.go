@@ -16,6 +16,7 @@ import (
 
 	"github.com/clbi/SelfImprovingWAF/internal/adminapi"
 	"github.com/clbi/SelfImprovingWAF/internal/config"
+	"github.com/clbi/SelfImprovingWAF/internal/events"
 )
 
 // retireTimeout is how long requests on an address that a reload removed may
@@ -79,7 +80,18 @@ func New(configPath, version string, logOutput io.Writer) *Server {
 // Reload reads the configuration file and switches to it. If it returns an
 // error, the previous configuration is still in use and no traffic was
 // affected.
-func (s *Server) Reload(ctx context.Context) error { return s.file.Reload(ctx) }
+func (s *Server) Reload(ctx context.Context) error {
+	first := s.current.Load() == nil
+	if err := s.file.Reload(ctx); err != nil {
+		return err
+	}
+	if first {
+		s.services.events.Add(events.Event{Type: events.Started, Message: "version " + s.version})
+	} else {
+		s.services.events.Add(events.Event{Type: events.ConfigChanged, By: "file"})
+	}
+	return nil
+}
 
 // apply switches to cfg, or fails without changing anything.
 func (s *Server) apply(cfg *config.Config) error {
@@ -126,6 +138,11 @@ func (s *Server) apply(cfg *config.Config) error {
 	}
 	if err := s.buildAdmin(cfg, next); err != nil {
 		return abort(err)
+	}
+	if settings, wanted := cfg.Syslog.SenderConfig(); wanted {
+		if _, err := settings.TLS(); err != nil {
+			return abort(err)
+		}
 	}
 	for addr, kind := range wanted {
 		if l := s.listeners[addr]; l != nil {
@@ -192,6 +209,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	clear(s.listeners)
 	if rt := s.current.Load(); rt != nil {
 		rt.retire()
+	}
+	if s.services != nil {
+		s.services.sayGoodbye()
 	}
 	return errors.Join(errs...)
 }

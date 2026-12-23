@@ -21,6 +21,11 @@ type Manager struct {
 	store Store
 	log   *slog.Logger
 
+	// OnScan is called when a full scan of app starts, and again when it has
+	// ended, with an error if it did not finish. Set it before SetTargets. It
+	// must return quickly and be safe for concurrent use.
+	OnScan func(app string, ended bool, err error)
+
 	mu      sync.Mutex
 	closed  bool
 	workers map[string]*worker
@@ -74,7 +79,7 @@ func (m *Manager) SetTargets(targets []Target) error {
 		ctx, cancel := context.WithCancel(context.Background())
 		w := &worker{
 			target: t, client: c, sink: m.sink, store: m.store, log: m.log.With("app", app),
-			cancel: cancel, done: make(chan struct{}), deploy: make(chan struct{}, 1), request: make(chan struct{}, 1),
+			onScan: m.OnScan, cancel: cancel, done: make(chan struct{}), deploy: make(chan struct{}, 1), request: make(chan struct{}, 1),
 		}
 		m.workers[app] = w
 		go w.run(ctx)
@@ -150,6 +155,7 @@ type worker struct {
 	sink   Sink
 	store  Store
 	log    *slog.Logger
+	onScan func(app string, ended bool, err error) // may be nil
 	cancel context.CancelFunc
 	done   chan struct{}
 	deploy chan struct{}
@@ -222,7 +228,7 @@ func (w *worker) run(ctx context.Context) {
 
 // round does what is due: a small check, and a full scan if the check found an
 // update, a deploy was announced, or the last scan is too old.
-func (w *worker) round(ctx context.Context, trigger Trigger) error {
+func (w *worker) round(ctx context.Context, trigger Trigger) (err error) {
 	if trigger == TriggerDeploy && w.snapshot != nil {
 		// Announce it before the application answers, since it may be slow to start.
 		if err := w.report(ctx, trigger, nil); err != nil {
@@ -259,6 +265,10 @@ func (w *worker) round(ctx context.Context, trigger Trigger) error {
 	w.setScanning(true)
 	defer w.setScanning(false)
 	w.log.Info("scan started")
+	if w.onScan != nil {
+		w.onScan(w.target.App, false, nil)
+		defer func() { w.onScan(w.target.App, true, err) }()
+	}
 	next, changes, err := s.scan(ctx, w.snapshot)
 	if err != nil {
 		return err

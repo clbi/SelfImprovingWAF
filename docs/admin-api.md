@@ -75,36 +75,16 @@ The log names the client in every change it makes. `waf api` uses `admin.token`,
 
 ### Follow events
 
-`GET /v1/events` lists requests that the WAF blocked or found suspicious, oldest first. Save `next_cursor` and send it as `cursor` the next time, for example every ten seconds. Unlike in other lists, it is always there. If `more` is true, there is more to read at once.
+`GET /v1/events` lists [events](events.md), such as blocked requests, oldest first. Save `next_cursor` and send it as `cursor` the next time, for example every ten seconds. Unlike in other lists, it is always there.
 
 ```json
-{
-  "items": [
-    {
-      "id": "kXbYtDqWnRzLmPaE",
-      "time": "2026-01-31T12:00:00Z",
-      "app": "shop",
-      "kind": "blocked",
-      "source": "core_rules",
-      "client": "203.0.113.7",
-      "method": "GET",
-      "path": "/search",
-      "rules": ["942100"],
-      "fields": ["ARGS:q"],
-      "score": 5
-    }
-  ],
-  "next_cursor": "...",
-  "more": false,
-  "missed": false
-}
+{"items": [], "next_cursor": "...", "more": false, "missed": false}
 ```
 
-- `kind` is `blocked`, or `suspected` when the request matched core rules but was let through. `would_block` is true if only the app's `detect` mode saved it.
-- `source` is `core_rules`, `learned_rule` or `access_rule`. For the last two, `rules` has the ID of the rule in this API.
-- `id` is the reference that the visitor saw on the block page.
+- If `more` is true, there is more to read at once.
 - The latest 10,000 events are kept in memory. `missed` is true if events after your cursor are gone, because there were too many or because the WAF restarted. The WAF's log has all blocked requests.
-- Visitors choose the method, path and field names. Treat them as untrusted text, which can also hold private data.
+
+The WAF can also [send events as syslog](events.md#send-as-syslog).
 
 ### Block an address
 
@@ -146,7 +126,7 @@ curl --cacert admin-cert.pem -H "Authorization: Bearer $(cat soc-token)" -H 'Con
 | `GET /v1/apps/{app}/findings` | | List of findings, newest first |
 | `POST /v1/apps/{app}/scan` | | `202` when the scan has started |
 | `POST /v1/apps/{app}/deployed` | Optional `{"endpoints": ["GET /orders/{id}"]}` | `202` when the signal is received |
-| `GET /v1/events` | `app` | [Blocked and suspicious requests](#follow-events), oldest first |
+| `GET /v1/events` | `app` | List of [events](#follow-events), oldest first |
 | `GET /v1/blocks` | | List of [blocked addresses](#block-an-address), newest first |
 | `POST /v1/blocks` | `{"address": "203.0.113.7"}`, optionally `expires_at` and `reason` | The block |
 | `DELETE /v1/blocks/{id}` | | The block that was removed |

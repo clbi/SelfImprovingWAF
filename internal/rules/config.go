@@ -26,6 +26,10 @@ type Config struct {
 	// OnBlock is called for every request that a rule stops, if it is set. It
 	// must return quickly and be safe for concurrent use.
 	OnBlock func(Block)
+	// OnChange is called when something has happened to a rule, with the new
+	// line in its history. It has the same limits as OnBlock, and must not call
+	// the engine.
+	OnChange func(app, id string, entry Entry)
 }
 
 // Block is a request that was stopped. Like the log, it has no values from the
@@ -35,8 +39,12 @@ type Block struct {
 	Time   time.Time
 	App    string
 	Client string // IP address
+	Host   string
 	Method string
 	Path   string
+	// UserAgent is whatever the visitor says.
+	UserAgent string
+	Status    int // what the visitor got
 	// Rule is empty when the request could not be read, and was stopped because
 	// an access rule might have applied to it.
 	Rule string

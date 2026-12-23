@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/clbi/SelfImprovingWAF/internal/adminapi"
+	"github.com/clbi/SelfImprovingWAF/internal/events"
 )
 
 func TestBlockingAVisitorBehindATrustedProxy(t *testing.T) {
@@ -177,14 +177,14 @@ apps:
 			t.Fatalf("the attack gave %d", resp.StatusCode)
 		}
 	}
-	events := func(cursor string, roots *x509.CertPool) (list []adminapi.Event, next string) {
+	readEvents := func(cursor string, roots *x509.CertPool) (list []events.Event, next string) {
 		t.Helper()
 		status, body, err := call("GET", "/v1/events?app=shop"+cursor, roots)
 		if err != nil || status != 200 {
 			t.Fatalf("events gave %d %s %v", status, body, err)
 		}
 		var page struct {
-			Items      []adminapi.Event
+			Items      []events.Event
 			NextCursor string `json:"next_cursor"`
 			Missed     bool
 		}
@@ -198,9 +198,10 @@ apps:
 	}
 
 	attack()
-	list, next := events("", roots)
-	if len(list) != 1 || list[0].Kind != adminapi.EventBlocked || list[0].Source != adminapi.SourceCoreRules ||
-		list[0].Client != "127.0.0.1" || list[0].Path != "/search" || len(list[0].Rules) == 0 || list[0].ID == "" {
+	list, next := readEvents("", roots)
+	if len(list) != 1 || list[0].Type != events.RequestBlocked || list[0].Source != events.SourceCoreRules ||
+		list[0].ClientIP != "127.0.0.1" || list[0].URI != "/search" || list[0].VHost != "a.test" ||
+		list[0].Status != 403 || list[0].UserAgent != "Mozilla/5.0" || list[0].RuleID == "" || list[0].ID == "" {
 		t.Fatalf("events = %+v", list)
 	}
 	if status, _, _ := call("POST", "/v1/apps/shop/scan", roots); status != http.StatusForbidden {
@@ -216,7 +217,7 @@ apps:
 		t.Error("the old certificate is still in use")
 	}
 	attack()
-	if list, _ := events("&cursor="+next, renewed); len(list) != 1 {
+	if list, _ := readEvents("&cursor="+next, renewed); len(list) != 1 {
 		t.Errorf("got %d events after the reload, want only the new one", len(list))
 	}
 

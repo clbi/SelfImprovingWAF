@@ -105,7 +105,8 @@ type Event struct {
 	Host     string
 	Method   string
 	// Path is without the query string.
-	Path string
+	Path      string
+	UserAgent string
 
 	Blocked bool
 	// WouldBlock is set in ModeDetect for requests that ModeBlock would have stopped.

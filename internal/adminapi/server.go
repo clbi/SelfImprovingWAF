@@ -56,6 +56,7 @@ type API struct {
 	deps    Deps
 	log     *slog.Logger
 	handler http.Handler
+	logins  failedLogins
 }
 
 // New checks the configuration. It fails if the address is not loopback and

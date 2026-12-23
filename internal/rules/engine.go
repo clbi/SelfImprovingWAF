@@ -116,7 +116,7 @@ func (e *Engine) Start() {
 func (e *Engine) Close() error {
 	e.cancel()
 	e.wg.Wait()
-	return e.store.update(func(*tx) error { return nil })
+	return e.update(func(*tx) error { return nil })
 }
 
 // Mode gives the approval mode of an app.
@@ -149,13 +149,31 @@ func (e *Engine) Notifications() []Notification {
 	return out
 }
 
+// update changes the store, and then tells what happened to each rule.
+func (e *Engine) update(fn func(*tx) error) error {
+	return e.store.update(fn, func(old, changed *entry) {
+		if e.cfg.OnChange == nil {
+			return
+		}
+		seen := 0
+		if old != nil {
+			seen = old.Version
+		}
+		for _, h := range changed.History {
+			if h.Version > seen {
+				e.cfg.OnChange(changed.App, changed.ID, h)
+			}
+		}
+	})
+}
+
 // decide applies a person's decision to the version of the rule they saw.
 func (e *Engine) decide(app, id string, version int, fn func(*entry, time.Time) error) (Rule, error) {
 	if _, err := e.Mode(app); err != nil {
 		return Rule{}, err
 	}
 	var out Rule
-	err := e.store.update(func(t *tx) error {
+	err := e.update(func(t *tx) error {
 		r, err := t.get(app, id)
 		if err != nil {
 			return err
@@ -290,7 +308,7 @@ func (e *Engine) AppUpdated(u Update) error {
 		return nil
 	}
 	var paused []string
-	err := e.store.update(func(t *tx) error {
+	err := e.update(func(t *tx) error {
 		at := u.Time
 		if at.IsZero() || at.After(t.now) {
 			at = t.now
@@ -378,7 +396,7 @@ func (e *Engine) Sync(ctx context.Context, app string) error {
 		candidates[id] = c
 	}
 
-	err = e.store.update(func(t *tx) error {
+	err = e.update(func(t *tx) error {
 		for id, c := range candidates {
 			r, err := t.get(app, id)
 			if err != nil {
@@ -544,7 +562,7 @@ func (e *Engine) activateReady(ctx context.Context, app string, cfg AppConfig) e
 		return err
 	}
 	var activated []string
-	err = e.store.update(func(t *tx) error {
+	err = e.update(func(t *tx) error {
 		for i, report := range reports {
 			// A replay of nothing proves nothing.
 			if report.Evaluated == 0 || report.WouldBlock > 0 || report.Undetermined > 0 {

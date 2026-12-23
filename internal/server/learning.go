@@ -9,6 +9,7 @@ import (
 
 	"github.com/clbi/SelfImprovingWAF/internal/appmap"
 	"github.com/clbi/SelfImprovingWAF/internal/config"
+	"github.com/clbi/SelfImprovingWAF/internal/events"
 	"github.com/clbi/SelfImprovingWAF/internal/rules"
 )
 
@@ -29,6 +30,9 @@ func (rt *runtime) buildLearning(cfg *config.Config, svc *services) error {
 	}
 	source := ruleSource{rt.maps}
 	settings := cfg.RulesConfig()
+	settings.OnChange = func(app, id string, h rules.Entry) {
+		svc.events.Add(events.Event{Type: events.RuleChanged, Time: h.Time, App: app, RuleID: id, Action: h.Action, By: h.By, Message: h.Explanation})
+	}
 	settings.OnBlock = func(b rules.Block) { svc.events.Add(ruleEvent(b)) }
 	engine, err := rules.New(svc.rules, settings,
 		rules.Sources{Parser: source, Map: source, Examples: source, Findings: source}, rt.log)
