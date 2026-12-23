@@ -99,8 +99,8 @@ func orders(since time.Time) MapEndpoint {
 		Endpoint: Endpoint{"POST", "/orders/{id}"}, LearnedSince: since, FirstSeen: since, Sources: 50, Requests: 500,
 		Fields: []MapField{
 			{FieldRef: FieldRef{InPath, "id"}, Types: []string{TypeInteger}, FirstSeen: since, Sources: 50},
-			{FieldRef: FieldRef{InQuery, "quantity"}, Types: []string{TypeInteger}, Min: ptr(1.0), Max: ptr(50.0), FirstSeen: since, Sources: 50},
-			{FieldRef: FieldRef{InQuery, "note"}, Types: []string{TypeString}, MaxLength: ptr(5), FirstSeen: since, Sources: 50},
+			{FieldRef: FieldRef{InQuery, "quantity"}, Types: []string{TypeInteger}, Min: ptr(1.0), Max: ptr(50.0), SteadyFor: 100, FirstSeen: since, Sources: 50},
+			{FieldRef: FieldRef{InQuery, "note"}, Types: []string{TypeString}, MaxLength: ptr(5), SteadyFor: 100, FirstSeen: since, Sources: 50},
 		},
 	}
 }
@@ -323,7 +323,7 @@ func TestGenerate(t *testing.T) {
 			{FieldRef: FieldRef{InQuery, "customerId"}, Types: []string{TypeInteger}, Min: ptr(1.0), Max: ptr(9.0)},
 		}},
 	}}
-	got, err := fromMap("shop", snap, 0.5)
+	got, err := fromMap("shop", snap, AppConfig{Headroom: 0.5})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -343,7 +343,7 @@ func TestGenerate(t *testing.T) {
 	if find(KindLimits, Endpoint{"GET", "/orders/latest"}, FieldRef{InQuery, "customerId"}) != nil {
 		t.Error("an identifier got a range")
 	}
-	if _, err := fromMap("shop", Snapshot{Endpoints: []MapEndpoint{orders(start), orders(start)}}, 0); err == nil {
+	if _, err := fromMap("shop", Snapshot{Endpoints: []MapEndpoint{orders(start), orders(start)}}, AppConfig{}); err == nil {
 		t.Error("a map with the same endpoint twice was accepted")
 	}
 }
@@ -534,6 +534,30 @@ func TestAutoModeNeedsEvidence(t *testing.T) {
 	}
 }
 
+func TestTellsWhenARuleCannotActivateItself(t *testing.T) {
+	x := newFixture(t, AppConfig{Mode: ModeAuto})
+	// Some visitors sign up as administrators before the rule is in force.
+	for _, source := range []string{"b", "c", "d"} {
+		x.f.examples = append(x.f.examples, Example{ID: "x" + source, Time: start, Source: source,
+			Request: parse(httptest.NewRequest("POST", "/orders/1?role=admin", nil))})
+	}
+	x.sync()
+	x.now = start.Add(10 * day)
+	x.sync()
+	x.wantState(KindLimits, "quantity", StateActive)
+	x.wantState(KindUnknownField, "", StateProposed)
+	if n := x.Notifications(); len(n) != 0 {
+		t.Errorf("told too early: %+v", n)
+	}
+	x.now = start.Add(15 * day)
+	x.sync()
+	x.sync()
+	want := x.rule(KindUnknownField, "").ID
+	if n := x.Notifications(); len(n) != 1 || n[0].Kind != NotifyWaiting || !slices.Equal(n[0].Rules, []string{want}) {
+		t.Errorf("notifications: %+v", n)
+	}
+}
+
 func TestSwitchingModeKeepsActiveRules(t *testing.T) {
 	x := newFixture(t, AppConfig{Mode: ModeAuto})
 	x.sync()
@@ -678,6 +702,160 @@ func TestWhatPausesRules(t *testing.T) {
 	x := newFixture(t, AppConfig{})
 	if err := x.AppUpdated(Update{App: "shop", Source: "visitor"}); err == nil {
 		t.Error("an update from visitor traffic was accepted")
+	}
+}
+
+func withCookie(e MapEndpoint, name string, f MapField) MapEndpoint {
+	f.FieldRef = FieldRef{InCookie, name}
+	f.SteadyFor, f.Sources = 100, 50
+	e.Fields = append(slices.Clone(e.Fields), f)
+	return e
+}
+
+func TestCookieRulesCoverTheApp(t *testing.T) {
+	x := newFixture(t, AppConfig{Headroom: 0.5})
+	other := MapEndpoint{Endpoint: Endpoint{"GET", "/other"}, LearnedSince: start, Sources: 50}
+	plain := MapEndpoint{Endpoint: Endpoint{"GET", "/plain"}, LearnedSince: start, Sources: 50}
+	x.f.snap.Endpoints = []MapEndpoint{
+		withCookie(orders(start), "session", MapField{Types: []string{TypeString}, MaxLength: ptr(4)}),
+		withCookie(other, "session", MapField{Types: []string{"uuid"}, MaxLength: ptr(8)}),
+		plain,
+	}
+	x.sync()
+	rules, _ := x.Rules("shop")
+	if n := len(slices.DeleteFunc(rules, func(r Rule) bool { return r.field().Name != "session" })); n != 1 {
+		t.Fatalf("%d rules for one cookie, want one length limit and no type rule", n)
+	}
+	r := x.approve(KindLimits, "session")
+	if *r.Condition.MaxLength != 12 || r.Explanation != `The cookie "session" must be no longer than 12 characters.` {
+		t.Errorf("rule: %s", r.Explanation)
+	}
+
+	// The fake parser does not read cookies.
+	for _, target := range []string{"/other", "/never/seen"} {
+		req := parse(httptest.NewRequest("GET", target, nil))
+		req.Fields = append(req.Fields, FieldValue{InCookie, "session", value(strings.Repeat("a", 13))})
+		req.Incomplete = true // the body has nothing to do with cookies
+		normal := req
+		normal.Fields = []FieldValue{{InCookie, "session", value("abc")}}
+		blocked := false
+		for it := range (*x.store.sets.Load())["shop"].enforced.lookup(req.Path) {
+			if it.kind != KindLimits {
+				continue
+			}
+			blocked = blocked || it.matcher.evaluate(&req) == Violates
+			if v := it.matcher.evaluate(&normal); v != Allowed {
+				t.Errorf("a normal cookie on a large request to %s: %s", target, v)
+			}
+		}
+		if !blocked {
+			t.Errorf("a long cookie got through to %s", target)
+		}
+	}
+
+	x.now = x.now.Add(day)
+	x.update(AppChange{Endpoint: plain.Endpoint})
+	x.wantState(KindLimits, "session", StateActive)
+	x.update(AppChange{Endpoint: other.Endpoint})
+	x.wantState(KindLimits, "session", StatePaused)
+	x.f.snap.Endpoints[1].LearnedSince = x.now
+	x.now = x.now.Add(day)
+	x.sync()
+	x.wantState(KindLimits, "session", StateActive)
+}
+
+func TestAppRulesDoNotHideOtherSpellings(t *testing.T) {
+	x := newFixture(t, AppConfig{})
+	x.f.snap.Endpoints[0] = withCookie(x.f.snap.Endpoints[0], "session", MapField{Types: []string{TypeInteger}})
+	x.sync()
+	x.approve(KindType, "session")
+	x.approve(KindUnknownField, "")
+	req := parse(httptest.NewRequest("POST", "/ORDERS/1?role=admin", nil))
+	req.Fields = append(req.Fields, FieldValue{InCookie, "session", value("1")})
+	seen := map[Kind]Verdict{}
+	set := (*x.store.sets.Load())["shop"]
+	set.enforced.each(&req, func(it *item, v Verdict, _ error) bool {
+		if _, again := seen[it.kind]; again {
+			t.Errorf("the %s rule was tried twice", it.kind)
+		}
+		seen[it.kind] = v
+		return true
+	})
+	if seen[KindType] != Allowed || seen[KindUnknownField] != Violates {
+		t.Errorf("verdicts: %v", seen)
+	}
+}
+
+func TestLimitsWaitUntilSteady(t *testing.T) {
+	x := newFixture(t, AppConfig{Headroom: 0.5})
+	quantity := &x.f.snap.Endpoints[0].Fields[1]
+	quantity.SteadyFor = 19
+	x.sync()
+	rules, _ := x.Rules("shop")
+	for _, r := range rules {
+		if r.Kind == KindLimits && r.field().Name == "quantity" {
+			t.Fatal("a range that still grows was proposed")
+		}
+	}
+	quantity.SteadyFor = 20
+	x.sync()
+	x.wantState(KindLimits, "quantity", StateProposed)
+
+	// Growing within the headroom changes nothing. Beyond it, the range is not
+	// known after all.
+	quantity.SteadyFor, quantity.Max = 0, ptr(70.0)
+	x.sync()
+	x.wantState(KindLimits, "quantity", StateProposed)
+	quantity.Max = ptr(90.0)
+	x.sync()
+	x.wantState(KindLimits, "quantity", StateRetired)
+	quantity.SteadyFor = 50
+	x.sync()
+	r := x.wantState(KindLimits, "quantity", StateProposed)
+	if *r.Condition.Max != 135 {
+		t.Errorf("max = %v", *r.Condition.Max)
+	}
+
+	// The same goes for a change to an enforced rule.
+	x.approve(KindLimits, "quantity")
+	quantity.SteadyFor, quantity.Max = 0, ptr(200.0)
+	x.sync()
+	if r := x.wantState(KindLimits, "quantity", StateActive); r.Pending != nil {
+		t.Errorf("a change was proposed too early: %+v", r.Pending)
+	}
+}
+
+func TestProposalsFollowTheMap(t *testing.T) {
+	x := newFixture(t, AppConfig{})
+	x.sync()
+	x.approve(KindUnknownField, "")
+	saved := x.f.snap
+	x.f.snap = Snapshot{}
+	x.sync()
+	x.wantState(KindLimits, "quantity", StateRetired)
+	x.wantState(KindUnknownField, "", StateActive)
+	x.wantState(KindAccess, "", StateProposed)
+	x.f.snap = saved
+	x.sync()
+	x.wantState(KindLimits, "quantity", StateProposed)
+}
+
+func TestDecidingOnSeveral(t *testing.T) {
+	x := newFixture(t, AppConfig{})
+	x.sync()
+	a, b, c := x.rule(KindLimits, "quantity"), x.rule(KindLimits, "note"), x.rule(KindUnknownField, "")
+	out, err := x.ApproveAll("shop", []Choice{{a.ID, a.Version}, {b.ID, b.Version + 1}, {"r_none", 1}, {c.ID, c.Version}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out[0].Err != nil || !errors.Is(out[1].Err, ErrOutdated) || !errors.Is(out[2].Err, ErrNotFound) || out[3].Err != nil {
+		t.Errorf("outcomes: %v %v %v %v", out[0].Err, out[1].Err, out[2].Err, out[3].Err)
+	}
+	x.wantState(KindLimits, "quantity", StateActive)
+	x.wantState(KindLimits, "note", StateProposed)
+	x.wantState(KindUnknownField, "", StateActive)
+	if out, err = x.RejectAll("shop", []Choice{{b.ID, b.Version}}); err != nil || out[0].Rule.State != StateRejected {
+		t.Errorf("reject: %+v, %v", out, err)
 	}
 }
 

@@ -75,3 +75,44 @@ func TestLimitIgnoresLoneOutlier(t *testing.T) {
 		t.Fatalf("got %+v, want 2", lo)
 	}
 }
+
+func TestSteadyFor(t *testing.T) {
+	f := &Field{}
+	see := func(source uint64, v float64) {
+		f.Seen.Count++
+		f.MaxLength.raise(source, 1, 2)
+		f.Highest.raise(source, v, 2)
+		f.Lowest.lower(source, v, 2)
+	}
+	for i := range 40 {
+		see(uint64(i), float64(i)) // grows all the time
+	}
+	if n := f.SteadyFor(); n != 0 {
+		t.Errorf("a growing range is steady for %d values", n)
+	}
+	for i := range 39 {
+		see(uint64(100+i), 5)
+	}
+	if n := f.SteadyFor(); n != 0 {
+		t.Errorf("steady too early, after %d values", n)
+	}
+	see(200, 5)
+	if n := f.SteadyFor(); n != 40 {
+		t.Errorf("steady for %d values, want 40", n)
+	}
+
+	// Merging keeps what still holds, and nothing else.
+	same, higher := f.Highest, Limit{}
+	same.merge(f.Highest, 2, (*Limit).raise)
+	if same.Steady != 2*f.Highest.Steady {
+		t.Errorf("the same limit twice is steady for %d", same.Steady)
+	}
+	for i := range 10 {
+		higher.raise(uint64(300+i), 500, 2)
+	}
+	moved := f.Highest
+	moved.merge(higher, 2, (*Limit).raise)
+	if moved.Value != 500 || moved.Steady != higher.Steady {
+		t.Errorf("after a merge with a higher limit: %+v", moved)
+	}
+}

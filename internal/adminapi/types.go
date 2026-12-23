@@ -80,6 +80,10 @@ type Rules interface {
 	Approve(ctx context.Context, app, id string, version int64) (Rule, error)
 	Reject(ctx context.Context, app, id string, version int64) (Rule, error)
 	Retire(ctx context.Context, app, id string, version int64) (Rule, error)
+	// ApproveAll and RejectAll decide on several rules. They return one outcome
+	// for each choice, in the same order. An error means that nothing changed.
+	ApproveAll(ctx context.Context, app string, choices []RuleChoice) ([]RuleOutcome, error)
+	RejectAll(ctx context.Context, app string, choices []RuleChoice) ([]RuleOutcome, error)
 	// EndpointsChanged pauses the learned rules for endpoints that a deploy
 	// signal says have changed. It is not called for a signal without a list.
 	EndpointsChanged(ctx context.Context, app string, endpoints []string) error
@@ -186,6 +190,18 @@ type Rule struct {
 	// decide on the change when there is one.
 	Pending *PendingChange `json:"pending,omitempty"`
 	History []RuleEvent    `json:"history,omitempty"`
+}
+
+// RuleChoice is a rule and the version of it that a person has seen.
+type RuleChoice struct {
+	ID      string `json:"id"`
+	Version int64  `json:"version"`
+}
+
+// RuleOutcome is what became of a RuleChoice. Rule is only set if Err is nil.
+type RuleOutcome struct {
+	Rule Rule
+	Err  error
 }
 
 // Trial counts what a rule would have done to live traffic.

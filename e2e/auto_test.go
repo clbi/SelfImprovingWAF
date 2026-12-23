@@ -17,24 +17,21 @@ func TestAutoApproval(t *testing.T) {
 		App: accessRules + ", approval: auto, min_observed: 8s, shadow_quiet: 8s}",
 	})
 
-	for n := range sources {
-		target.Visit(t, w.visitor(n+1), n)
-	}
 	// No misuse is tried until the rules are active, because a rule does not
-	// activate itself while a stored request speaks against it.
+	// activate itself while stored requests speak against it.
 	step(t, "a person can still turn proposals down", func(t *testing.T) {
-		eventually(t, 5*time.Second, func() error {
-			_, err := w.rule(target.Misuses[0], "proposed")
-			return err
-		})
-		proposed, err := w.rules("proposed")
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, r := range proposed {
-			if turnedDown(r) {
-				if err := w.decide(r, "reject"); err != nil {
-					t.Error(err)
+		for n := range enough {
+			target.Visit(t, w.visitor(n%sources+1), n)
+			// Now and then, before the quiet time of a new proposal is over.
+			proposed, err := w.rules("proposed")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range proposed {
+				if turnedDown(r) {
+					if err := w.decide(r, "reject"); err != nil {
+						t.Error(err)
+					}
 				}
 			}
 		}
@@ -42,7 +39,7 @@ func TestAutoApproval(t *testing.T) {
 
 	step(t, "learned rules activate themselves, but access rules do not", func(t *testing.T) {
 		for n := range sources {
-			target.Visit(t, w.visitor(n+1), n+sources)
+			target.Visit(t, w.visitor(n+1), n+enough)
 		}
 		time.Sleep(9 * time.Second)
 		// Proposals are looked at once an hour, and when the WAF starts.
@@ -66,7 +63,7 @@ func TestAutoApproval(t *testing.T) {
 			return http.StatusForbidden
 		})
 		for n := range sources {
-			target.Visit(t, w.visitor(n+10), n+2*sources)
+			target.Visit(t, w.visitor(n+10), n+enough+sources)
 		}
 	})
 }

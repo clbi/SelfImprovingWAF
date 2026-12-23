@@ -61,15 +61,16 @@ func toAPIError(err error) *apiError {
 	return errorf(http.StatusInternalServerError, "internal", "internal error; see the WAF's log")
 }
 
+// errorBody is an error as the client sees it.
+type errorBody struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+func (e *apiError) body() errorBody { return errorBody{Code: e.code, Message: e.message} }
+
 func writeError(w http.ResponseWriter, e *apiError) {
-	var body struct {
-		Error struct {
-			Code    string `json:"code"`
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	body.Error.Code, body.Error.Message = e.code, e.message
-	writeJSON(w, e.status, body)
+	writeJSON(w, e.status, map[string]errorBody{"error": e.body()})
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

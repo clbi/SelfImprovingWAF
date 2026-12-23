@@ -58,7 +58,8 @@ type Rule struct {
 	// UpdatedAt is the latest app update that touched the endpoint. Evidence
 	// from before it does not count.
 	UpdatedAt time.Time `json:"app_updated_at,omitzero"`
-	Reminded  bool      `json:"reminded,omitempty"`
+	// Reminded is set when a person has been told that the rule is stuck.
+	Reminded bool `json:"reminded,omitempty"`
 	// Declined is the condition a person last said no to.
 	Declined        *Condition `json:"declined,omitempty"`
 	DeclinedRemoval bool       `json:"declined_removal,omitempty"`
@@ -87,6 +88,8 @@ type Evidence struct {
 	Sources  int       `json:"sources"`
 	Requests int       `json:"requests"`
 	Reason   string    `json:"reason,omitempty"`
+	// Endpoints is where a field was seen, for a rule about the whole app.
+	Endpoints []Endpoint `json:"endpoints,omitempty"`
 }
 
 // Trial counts what a condition would have done to live traffic. Requests
@@ -176,6 +179,10 @@ func ruleID(app string, kind Kind, endpoint Endpoint, field FieldRef) string {
 }
 
 func explain(kind Kind, endpoint Endpoint, field FieldRef, c Condition) string {
+	where := field.String() + " of " + endpoint.String()
+	if endpoint == (Endpoint{}) {
+		where = field.In + " " + strconv.Quote(field.Name)
+	}
 	switch kind {
 	case KindMethod:
 		return fmt.Sprintf("Only %s is allowed on %s.", strings.Join(c.Methods, ", "), endpoint)
@@ -189,7 +196,7 @@ func explain(kind Kind, endpoint Endpoint, field FieldRef, c Condition) string {
 		}
 		return fmt.Sprintf("%s only takes the fields %s.", endpoint, strings.Join(names, ", "))
 	case KindType:
-		return fmt.Sprintf("The %s of %s must be of type %s.", field, endpoint, strings.Join(c.Types, " or "))
+		return fmt.Sprintf("The %s must be of type %s.", where, strings.Join(c.Types, " or "))
 	case KindLimits:
 		var limits []string
 		if c.Min != nil {
@@ -201,7 +208,7 @@ func explain(kind Kind, endpoint Endpoint, field FieldRef, c Condition) string {
 		if c.MaxLength != nil {
 			limits = append(limits, fmt.Sprintf("no longer than %d characters", *c.MaxLength))
 		}
-		return fmt.Sprintf("The %s of %s must be %s.", field, endpoint, strings.Join(limits, " and "))
+		return fmt.Sprintf("The %s must be %s.", where, strings.Join(limits, " and "))
 	case KindUnknownPath:
 		return fmt.Sprintf("Only the %d known paths can be reached.", len(c.Paths))
 	case KindAccess:

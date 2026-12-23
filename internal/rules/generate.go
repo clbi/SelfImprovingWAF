@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 )
 
 // candidate is what the current map or a finding says about one rule.
@@ -19,6 +20,9 @@ type candidate struct {
 	// observed is cond without headroom.
 	observed Condition
 	evidence Evidence
+	// growing is set for limits that still move. They are not worth proposing,
+	// but do not speak against a rule that already covers them.
+	growing bool
 }
 
 // settles reports whether old needs no change to agree with the candidate. A
@@ -39,7 +43,7 @@ func (c *candidate) settles(old Condition) bool {
 
 // fromMap derives the candidates for learned rules. Things the map does not
 // mention give no candidate, which leaves existing rules as they are.
-func fromMap(app string, snap Snapshot, headroom float64) (map[string]*candidate, error) {
+func fromMap(app string, snap Snapshot, cfg AppConfig) (map[string]*candidate, error) {
 	out := make(map[string]*candidate)
 	add := func(c *candidate) error {
 		id := ruleID(app, c.kind, c.endpoint, c.field)
@@ -70,6 +74,12 @@ func fromMap(app string, snap Snapshot, headroom float64) (map[string]*candidate
 	}
 	slices.SortFunc(paths, func(a, b *pathInfo) int { return strings.Compare(a.path, b.path) })
 
+	for _, c := range fromCookies(snap, cfg) {
+		if err := add(c); err != nil {
+			return nil, err
+		}
+	}
+
 	var known []string
 	for _, info := range paths {
 		known = append(known, info.path)
@@ -86,7 +96,7 @@ func fromMap(app string, snap Snapshot, headroom float64) (map[string]*candidate
 			if e.Method == http.MethodGet {
 				methods = append(methods, http.MethodHead)
 			}
-			for _, c := range fromEndpoint(e, except, headroom) {
+			for _, c := range fromEndpoint(e, except, cfg) {
 				if err := add(c); err != nil {
 					return nil, err
 				}
@@ -112,7 +122,7 @@ func fromMap(app string, snap Snapshot, headroom float64) (map[string]*candidate
 	return out, nil
 }
 
-func fromEndpoint(e MapEndpoint, except []string, headroom float64) []*candidate {
+func fromEndpoint(e MapEndpoint, except []string, cfg AppConfig) []*candidate {
 	evidence := Evidence{Since: e.LearnedSince, LastSeen: e.LastSeen, Sources: e.Sources, Requests: e.Requests}
 
 	fields := []FieldRef{}
@@ -121,30 +131,8 @@ func fromEndpoint(e MapEndpoint, except []string, headroom float64) []*candidate
 		if checkedForUnknown(f.In) {
 			fields = append(fields, f.FieldRef)
 		}
-		fieldEvidence := evidence
-		fieldEvidence.Sources = f.Sources
-		if f.FirstSeen.After(fieldEvidence.Since) {
-			fieldEvidence.Since = f.FirstSeen
-		}
-		base := candidate{endpoint: e.Endpoint, field: f.FieldRef, evidence: fieldEvidence}
-
-		if len(f.Types) > 0 {
-			c := base
-			c.kind = KindType
-			if !slices.Contains(f.Types, TypeString) {
-				types := slices.Clone(f.Types)
-				slices.Sort(types)
-				c.cond = &Condition{Except: except, Types: slices.Compact(types)}
-				c.observed = *c.cond
-			}
-			out = append(out, &c)
-		}
-		if limits, observed, ok := limitsOf(f, headroom); ok {
-			c := base
-			c.kind = KindLimits
-			limits.Except, observed.Except = except, except
-			c.cond, c.observed = &limits, observed
-			out = append(out, &c)
+		if f.In != InCookie {
+			out = append(out, fromField(e.Endpoint, f, except, evidence, cfg)...)
 		}
 	}
 
@@ -156,6 +144,79 @@ func fromEndpoint(e MapEndpoint, except []string, headroom float64) []*candidate
 		kind: KindUnknownField, endpoint: e.Endpoint, cond: &cond, observed: cond,
 		evidence: evidence,
 	})
+}
+
+// fromField derives the rules on the type and limits of one field.
+func fromField(e Endpoint, f MapField, except []string, evidence Evidence, cfg AppConfig) []*candidate {
+	evidence.Sources = f.Sources
+	if f.FirstSeen.After(evidence.Since) {
+		evidence.Since = f.FirstSeen
+	}
+	base := candidate{endpoint: e, field: f.FieldRef, evidence: evidence}
+	var out []*candidate
+	if len(f.Types) > 0 {
+		c := base
+		c.kind = KindType
+		if !slices.Contains(f.Types, TypeString) {
+			types := slices.Clone(f.Types)
+			slices.Sort(types)
+			c.cond = &Condition{Except: except, Types: slices.Compact(types)}
+			c.observed = *c.cond
+		}
+		out = append(out, &c)
+	}
+	if limits, observed, ok := limitsOf(f, cfg.Headroom); ok {
+		c := base
+		c.kind = KindLimits
+		c.growing = f.SteadyFor < cfg.MinSources
+		limits.Except, observed.Except = except, except
+		c.cond, c.observed = &limits, observed
+		out = append(out, &c)
+	}
+	return out
+}
+
+// fromCookies derives rules on cookies. A browser sends the same cookies to
+// every address, so one rule covers the whole app.
+func fromCookies(snap Snapshot, cfg AppConfig) []*candidate {
+	type cookie struct {
+		field     MapField
+		endpoints []MapEndpoint
+	}
+	byRef := make(map[FieldRef]*cookie)
+	var order []*cookie
+	for _, e := range snap.Endpoints {
+		for _, f := range e.Fields {
+			if f.In != InCookie {
+				continue
+			}
+			c := byRef[f.FieldRef]
+			if c == nil {
+				c = &cookie{field: f}
+				byRef[f.FieldRef] = c
+				order = append(order, c)
+			} else {
+				steady := max(c.field.SteadyFor, f.SteadyFor)
+				c.field.Widen(f)
+				// The values are the same everywhere, so what is steady on one
+				// address is not made less so by a rarely used one.
+				c.field.SteadyFor = steady
+			}
+			c.endpoints = append(c.endpoints, e)
+		}
+	}
+	var out []*candidate
+	for _, c := range order {
+		evidence := combine(c.endpoints)
+		for _, e := range c.endpoints {
+			evidence.Endpoints = append(evidence.Endpoints, e.Endpoint)
+		}
+		// How long it has been observed is up to the endpoints, not to when it
+		// first reached the latest of them.
+		c.field.FirstSeen = time.Time{}
+		out = append(out, fromField(Endpoint{}, c.field, nil, evidence, cfg)...)
+	}
+	return out
 }
 
 // limitsOf gives the range and length for a field, with and without headroom.

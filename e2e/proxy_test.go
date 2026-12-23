@@ -37,8 +37,8 @@ func TestBehindProxy(t *testing.T) {
 	})
 
 	step(t, "the WAF learns from visitors behind the proxy", func(t *testing.T) {
-		for n := range sources {
-			target.Visit(t, through(fmt.Sprintf("203.0.%d.1", n)), n)
+		for n := range enough {
+			target.Visit(t, through(fmt.Sprintf("203.0.%d.1", n%sources)), n)
 		}
 		eventually(t, 10*time.Second, func() error {
 			for _, m := range target.Misuses {

@@ -163,6 +163,20 @@ type Field struct {
 	ValuesPartial bool `json:"valuesPartial,omitempty"`
 }
 
+// SteadyFor is how many values have come since the limits last moved, or 0 if
+// that is less than half of all values. Limits still move often while random or
+// growing values are being learned, and say little about what comes next.
+func (f *Field) SteadyFor() int64 {
+	steady := f.MaxLength.Steady
+	if f.Lowest.Confirmed && f.Highest.Confirmed {
+		steady = min(steady, f.Lowest.Steady, f.Highest.Steady)
+	}
+	if 2*steady < f.Seen.Count {
+		return 0
+	}
+	return steady
+}
+
 // ConfirmedKinds returns the kinds of value that enough sources have sent.
 func (f *Field) ConfirmedKinds() []Kind {
 	var ks []Kind
@@ -223,6 +237,8 @@ type Evidence struct {
 type Limit struct {
 	Value     float64 `json:"value"`
 	Confirmed bool    `json:"confirmed,omitempty"`
+	// Steady counts the values that have come since Value last moved.
+	Steady int64 `json:"steady,omitempty"`
 	// Reached holds how far the outermost sources went. Left out of snapshots.
 	Reached []Reach `json:"reached,omitempty"`
 }
@@ -327,6 +343,7 @@ func (l *Limit) lower(source uint64, v float64, need int) {
 }
 
 func (l *Limit) add(source uint64, v float64, need int, further func(a, b float64) bool) {
+	l.Steady++
 	i := slices.IndexFunc(l.Reached, func(r Reach) bool { return r.Source == source })
 	switch {
 	case i < 0:
@@ -347,6 +364,8 @@ func (l *Limit) add(source uint64, v float64, need int, further func(a, b float6
 	})
 	if len(l.Reached) >= need {
 		l.Reached = l.Reached[:need]
-		l.Value, l.Confirmed = l.Reached[need-1].Value, true
+		if v := l.Reached[need-1].Value; !l.Confirmed || v != l.Value {
+			l.Value, l.Confirmed, l.Steady = v, true, 0
+		}
 	}
 }

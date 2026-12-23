@@ -26,6 +26,7 @@ type item struct {
 	kind    Kind
 	state   State
 	version int
+	app     bool // about the whole app, and not one path
 	pending bool // this is a pending change, not the rule itself
 	matcher *matcher
 	blocked *atomic.Int64
@@ -39,7 +40,7 @@ type index struct {
 }
 
 func (x *index) add(it *item) {
-	if it.kind == KindAccess || it.kind == KindUnknownPath {
+	if it.kind == KindAccess || it.app {
 		x.any = append(x.any, it)
 		return
 	}
@@ -76,7 +77,7 @@ func (x *index) each(req *Request, fn func(*item, Verdict, error) bool) {
 		if verdict == NotApplicable && err == nil {
 			continue
 		}
-		known = known || it.kind != KindUnknownPath
+		known = known || !it.app
 		if !fn(it, verdict, err) {
 			return
 		}
@@ -86,7 +87,7 @@ func (x *index) each(req *Request, fn func(*item, Verdict, error) bool) {
 	}
 	req = req.loose()
 	for it := range x.lookup(req.Path) {
-		if it.kind == KindUnknownPath {
+		if it.app {
 			continue // has had its say
 		}
 		verdict, err := evaluate(it, req)
@@ -100,7 +101,8 @@ func (x *index) each(req *Request, fn func(*item, Verdict, error) bool) {
 }
 
 func (s *ruleSet) add(e *entry) {
-	base := item{id: e.ID, kind: e.Kind, state: e.State, version: e.Version, blocked: e.blocked}
+	base := item{id: e.ID, kind: e.Kind, state: e.State, version: e.Version, blocked: e.blocked,
+		app: e.Kind != KindAccess && e.Endpoint.Path == ""}
 	if e.State == StateActive || e.State == StateProposed || e.State == StatePaused {
 		it := base
 		it.matcher = newMatcher(e.Kind, e.Endpoint, e.field(), e.Condition)

@@ -224,7 +224,7 @@ func ruleEndpoint(group []*appmap.Endpoint) rules.MapEndpoint {
 				fields[ref] = &next
 				order = append(order, ref)
 			} else {
-				widen(fields[ref], next)
+				fields[ref].Widen(next)
 			}
 		}
 	}
@@ -268,7 +268,7 @@ func ruleTemplate(group []*appmap.Endpoint) []string {
 }
 
 func ruleField(ref rules.FieldRef, f *appmap.Field) rules.MapField {
-	out := rules.MapField{FieldRef: ref, FirstSeen: f.Seen.First, Sources: f.Seen.Sources}
+	out := rules.MapField{FieldRef: ref, FirstSeen: f.Seen.First, Sources: f.Seen.Sources, SteadyFor: int(f.SteadyFor())}
 	numeric, content := true, false
 	for _, k := range f.ConfirmedKinds() {
 		if t := ruleType(k); !slices.Contains(out.Types, t) {
@@ -293,36 +293,6 @@ func ruleField(ref rules.FieldRef, f *appmap.Field) rules.MapField {
 		out.MaxLength = &length
 	}
 	return out
-}
-
-// widen makes f allow everything that other does.
-func widen(f *rules.MapField, other rules.MapField) {
-	if len(f.Types) == 0 || len(other.Types) == 0 {
-		f.Types = nil
-	}
-	for _, t := range other.Types {
-		if f.Types != nil && !slices.Contains(f.Types, t) {
-			f.Types = append(f.Types, t)
-		}
-	}
-	f.Min = wider(f.Min, other.Min, func(a, b float64) bool { return b < a })
-	f.Max = wider(f.Max, other.Max, func(a, b float64) bool { return b > a })
-	f.MaxLength = wider(f.MaxLength, other.MaxLength, func(a, b int) bool { return b > a })
-	if other.FirstSeen.Before(f.FirstSeen) {
-		f.FirstSeen = other.FirstSeen
-	}
-	f.Sources = max(f.Sources, other.Sources)
-}
-
-// wider returns the more allowing of two limits, where nil is no limit.
-func wider[T any](a, b *T, further func(a, b T) bool) *T {
-	if a == nil || b == nil {
-		return nil
-	}
-	if further(*a, *b) {
-		return b
-	}
-	return a
 }
 
 // EachExample implements rules.ExampleSource.

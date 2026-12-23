@@ -37,6 +37,8 @@ func TestClientsHaveTheAccessTheyWereGiven(t *testing.T) {
 		{AccessOperate, "POST", "/v1/apps/shop/rules/r2/approve", ""},
 		{AccessOperate, "POST", "/v1/apps/shop/rules/r2/reject", ""},
 		{AccessOperate, "POST", "/v1/apps/shop/rules/r2/retire", ""},
+		{AccessOperate, "POST", "/v1/apps/shop/rules/approve", ""},
+		{AccessOperate, "POST", "/v1/apps/shop/rules/reject", ""},
 		{AccessRead, "GET", "/v1/blocks", ""},
 		{AccessOperate, "POST", "/v1/blocks", ""},
 		{AccessOperate, "DELETE", "/v1/blocks/x", ""},

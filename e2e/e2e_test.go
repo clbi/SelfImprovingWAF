@@ -13,6 +13,10 @@ import (
 
 const sources = 6
 
+// enough is how many visits it takes for learned ranges to stop growing, which
+// they must do before they become rules.
+const enough = 3 * sources
+
 // accessRules begins the settings for rules. Visitors come from 127.0.1.0/24,
 // which access rules must not let in.
 const accessRules = "rules: {access_networks: [127.0.0.0/24], min_sources: 3"
@@ -25,8 +29,8 @@ func TestWAF(t *testing.T) {
 	w := startWAF(t, protected.address, settings{App: accessRules + ", relearn_period: 5s}"})
 
 	step(t, "visitors can use the app", func(t *testing.T) {
-		for n := range sources {
-			target.Visit(t, w.visitor(n+1), n)
+		for n := range enough {
+			target.Visit(t, w.visitor(n%sources+1), n)
 		}
 	})
 
@@ -89,13 +93,21 @@ func TestWAF(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		var approve []object
 		for _, r := range proposed {
 			if turnedDown(r) {
 				continue
 			}
 			t.Logf("approving %s %s: %s", r.text("kind"), r.text("endpoint"), r.text("explanation"))
-			if err := w.decide(r, "approve"); err != nil {
-				t.Error(err)
+			approve = append(approve, object{"id": r["id"], "version": r["version"]})
+		}
+		var approved struct{ Items []object }
+		if _, err := w.call(http.MethodPost, "/v1/apps/app/rules/approve", object{"rules": approve}, &approved); err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range approved.Items {
+			if item["error"] != nil {
+				t.Errorf("rule %s was not approved: %v", item.text("id"), item["error"])
 			}
 		}
 		tryAll(t, w, func(misuse) int { return http.StatusForbidden })

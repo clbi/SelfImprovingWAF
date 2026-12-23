@@ -126,6 +126,23 @@ func (f *fake) Retire(_ context.Context, _, id string, v int64) (Rule, error) {
 	return f.decide(id, v, "retired")
 }
 
+func (f *fake) decideAll(choices []RuleChoice, state string) ([]RuleOutcome, error) {
+	var out []RuleOutcome
+	for _, c := range choices {
+		r, err := f.decide(c.ID, c.Version, state)
+		out = append(out, RuleOutcome{r, err})
+	}
+	return out, nil
+}
+
+func (f *fake) ApproveAll(_ context.Context, _ string, choices []RuleChoice) ([]RuleOutcome, error) {
+	return f.decideAll(choices, "active")
+}
+
+func (f *fake) RejectAll(_ context.Context, _ string, choices []RuleChoice) ([]RuleOutcome, error) {
+	return f.decideAll(choices, "rejected")
+}
+
 func (f *fake) Findings(context.Context, string) ([]Finding, error) {
 	return []Finding{{ID: "f1", Time: t0, Kind: "open_admin", Endpoint: "GET /admin", Status: 200}}, nil
 }
@@ -292,6 +309,11 @@ func TestEndpoints(t *testing.T) {
 		{"POST", "/v1/apps/shop/rules/r2/approve", `{"version":3} {}`, 400, "invalid_body"},
 		{"POST", "/v1/apps/shop/rules/r2/approve", "null", 400, "invalid_body"},
 		{"POST", "/v1/apps/shop/rules/nope/approve", version, 404, "not_found"},
+		{"POST", "/v1/apps/shop/rules/approve", `{"rules":[{"id":"r2","version":3}]}`, 200, ""},
+		{"POST", "/v1/apps/shop/rules/reject", `{"rules":[{"id":"r2","version":3}]}`, 200, ""},
+		{"POST", "/v1/apps/shop/rules/approve", `{"rules":[]}`, 400, "invalid_body"},
+		{"POST", "/v1/apps/shop/rules/approve", `{"rules":[{"id":"r2"}]}`, 400, "invalid_body"},
+		{"POST", "/v1/apps/shop/rules/approve", `{"rules":[{"id":"r2","version":3},{"id":"r2","version":3}]}`, 400, "invalid_body"},
 		{"POST", "/v1/apps/shop/rules/r1/approve", `{"version":1}`, 409, "invalid_state"},
 		{"POST", "/v1/apps/shop/rules/r2/reject", version, 200, ""},
 		{"POST", "/v1/apps/shop/rules/r2/reject", "{", 400, "invalid_body"},
@@ -327,7 +349,7 @@ func TestUnknownApp(t *testing.T) {
 	fx := setup(t, Config{})
 	for _, e := range []string{
 		"GET map", "GET map/changes", "GET examples", "DELETE examples", "GET rules",
-		"POST rules/r2/replay", "POST rules/r2/approve", "POST rules/r2/reject", "POST rules/r2/retire",
+		"POST rules/r2/replay", "POST rules/r2/approve", "POST rules/r2/reject", "POST rules/r2/retire", "POST rules/approve", "POST rules/reject",
 		"GET findings", "POST scan", "POST deployed",
 	} {
 		method, path, _ := strings.Cut(e, " ")
@@ -718,5 +740,30 @@ func TestServe(t *testing.T) {
 		if !bytes.Contains(b, []byte(part)) {
 			t.Errorf("the status lacks %s: %s", part, b)
 		}
+	}
+}
+
+func TestDecideOnSeveralRules(t *testing.T) {
+	fx := setup(t, Config{})
+	w := fx.do("POST", "/v1/apps/shop/rules/approve",
+		`{"rules":[{"id":"r2","version":3},{"id":"r3","version":9},{"id":"r1","version":1}]}`)
+	var got struct {
+		Items []struct {
+			ID    string
+			Rule  *Rule
+			Error *errorBody
+		}
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != 200 || len(got.Items) != 3 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if i := got.Items[0]; i.ID != "r2" || i.Error != nil || i.Rule == nil || i.Rule.State != "active" {
+		t.Errorf("r2: %+v", i)
+	}
+	if i := got.Items[1]; i.Rule != nil || i.Error == nil || i.Error.Code != "rule_changed" {
+		t.Errorf("r3: %+v", i)
+	}
+	if i := got.Items[2]; i.Rule != nil || i.Error == nil || i.Error.Code != "invalid_state" {
+		t.Errorf("r1: %+v", i)
 	}
 }

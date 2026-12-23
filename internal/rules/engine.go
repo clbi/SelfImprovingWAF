@@ -31,6 +31,7 @@ type NotificationKind string
 const (
 	NotifyPaused      NotificationKind = "rules_paused"
 	NotifyStillPaused NotificationKind = "rules_still_paused"
+	NotifyWaiting     NotificationKind = "rules_waiting"
 )
 
 // Notification tells a person about something to look at.
@@ -167,96 +168,141 @@ func (e *Engine) update(fn func(*tx) error) error {
 	})
 }
 
-// decide applies a person's decision to the version of the rule they saw.
-func (e *Engine) decide(app, id string, version int, fn func(*entry, time.Time) error) (Rule, error) {
+// Choice is a rule and the version of it that a person has seen.
+type Choice struct {
+	ID      string
+	Version int
+}
+
+// Outcome is what became of a Choice. Rule is only set if Err is nil.
+type Outcome struct {
+	Rule Rule
+	Err  error
+}
+
+// decideAll applies a person's decision to each choice on its own, so that one
+// outdated rule does not stop the others. All of them take effect together.
+func (e *Engine) decideAll(app string, choices []Choice, fn func(*entry, time.Time) error) ([]Outcome, error) {
 	if _, err := e.Mode(app); err != nil {
-		return Rule{}, err
+		return nil, err
 	}
-	var out Rule
+	out := make([]Outcome, len(choices))
 	err := e.update(func(t *tx) error {
-		r, err := t.get(app, id)
-		if err != nil {
-			return err
+		for i, c := range choices {
+			r, err := t.get(app, c.ID)
+			if err == nil && r.Version != c.Version {
+				err = ErrOutdated
+			}
+			if err == nil {
+				err = fn(r, t.now)
+			}
+			if err != nil {
+				out[i].Err = err
+				continue
+			}
+			t.put(r)
+			out[i].Rule = r.snapshot()
 		}
-		if r.Version != version {
-			return ErrOutdated
-		}
-		if err := fn(r, t.now); err != nil {
-			return err
-		}
-		t.put(r)
-		out = r.snapshot()
 		return nil
 	})
 	if err != nil {
+		return nil, err
+	}
+	for _, o := range out {
+		if o.Err == nil {
+			last := o.Rule.History[len(o.Rule.History)-1]
+			e.log.Info("rule decision", "app", app, "rule", o.Rule.ID, "action", last.Action, "version", o.Rule.Version)
+		}
+	}
+	return out, nil
+}
+
+func (e *Engine) decide(app, id string, version int, fn func(*entry, time.Time) error) (Rule, error) {
+	out, err := e.decideAll(app, []Choice{{id, version}}, fn)
+	if err != nil {
 		return Rule{}, err
 	}
-	last := out.History[len(out.History)-1]
-	e.log.Info("rule decision", "app", app, "rule", id, "action", last.Action, "version", out.Version)
-	return out, nil
+	return out[0].Rule, out[0].Err
 }
 
 // Approve enforces a proposal, applies the pending change of an enforced rule,
 // or puts a paused rule back into force.
 func (e *Engine) Approve(app, id string, version int) (Rule, error) {
-	return e.decide(app, id, version, func(r *entry, now time.Time) error {
-		if r.State != StateProposed && r.State != StatePaused && r.Pending == nil {
-			return ErrState
-		}
-		r.Declined, r.DeclinedRemoval = nil, false
-		r.activate(now, ByPerson, "approved")
-		return nil
-	})
+	return e.decide(app, id, version, (*entry).approve)
+}
+
+// ApproveAll is Approve for several rules.
+func (e *Engine) ApproveAll(app string, choices []Choice) ([]Outcome, error) {
+	return e.decideAll(app, choices, (*entry).approve)
 }
 
 // Reject turns down a proposal, or the pending change of an enforced rule. The
 // rule itself then stays as it is.
 func (e *Engine) Reject(app, id string, version int) (Rule, error) {
-	return e.decide(app, id, version, func(r *entry, now time.Time) error {
-		switch {
-		case r.Pending != nil:
-			if r.Pending.Remove {
-				r.DeclinedRemoval = true
-			} else {
-				r.Declined = &r.Pending.Condition
-			}
-			r.setPending(nil)
-			r.log(now, ByPerson, "change rejected")
-		case r.State == StateProposed:
-			declined := r.Condition
-			r.Declined = &declined
-			r.ApprovalOnly = true
-			r.setState(StateRejected, now)
-			r.log(now, ByPerson, "rejected")
-		default:
-			return ErrState
-		}
-		return nil
-	})
+	return e.decide(app, id, version, (*entry).reject)
+}
+
+// RejectAll is Reject for several rules.
+func (e *Engine) RejectAll(app string, choices []Choice) ([]Outcome, error) {
+	return e.decideAll(app, choices, (*entry).reject)
 }
 
 // Retire stops enforcing a rule.
 func (e *Engine) Retire(app, id string, version int) (Rule, error) {
-	return e.decide(app, id, version, func(r *entry, now time.Time) error {
-		if r.State != StateActive && r.State != StatePaused {
-			return ErrState
+	return e.decide(app, id, version, (*entry).retire)
+}
+
+func (r *entry) approve(now time.Time) error {
+	if r.State != StateProposed && r.State != StatePaused && r.Pending == nil {
+		return ErrState
+	}
+	r.Declined, r.DeclinedRemoval = nil, false
+	r.activate(now, ByPerson, "approved")
+	return nil
+}
+
+func (r *entry) reject(now time.Time) error {
+	switch {
+	case r.Pending != nil:
+		if r.Pending.Remove {
+			r.DeclinedRemoval = true
+		} else {
+			r.Declined = &r.Pending.Condition
 		}
-		// What the map suggests right now should not come straight back.
+		r.setPending(nil)
+		r.log(now, ByPerson, "change rejected")
+	case r.State == StateProposed:
 		declined := r.Condition
-		if r.Pending != nil && !r.Pending.Remove {
-			declined = r.Pending.Condition
-		}
 		r.Declined = &declined
 		r.ApprovalOnly = true
-		r.setPending(nil)
-		r.setState(StateRetired, now)
-		r.log(now, ByPerson, "retired")
-		return nil
-	})
+		r.setState(StateRejected, now)
+		r.log(now, ByPerson, "rejected")
+	default:
+		return ErrState
+	}
+	return nil
+}
+
+func (r *entry) retire(now time.Time) error {
+	if r.State != StateActive && r.State != StatePaused {
+		return ErrState
+	}
+	// What the map suggests right now should not come straight back.
+	declined := r.Condition
+	if r.Pending != nil && !r.Pending.Remove {
+		declined = r.Pending.Condition
+	}
+	r.Declined = &declined
+	r.ApprovalOnly = true
+	r.setPending(nil)
+	r.setState(StateRetired, now)
+	r.log(now, ByPerson, "retired")
+	return nil
 }
 
 func (r *entry) setState(s State, now time.Time) {
 	r.State = s
+	r.Reminded = false
 	r.Trial, r.trial = nil, nil
 	if s == StateProposed || s == StatePaused {
 		r.Trial, r.trial = &Trial{Since: now}, new(counter)
@@ -264,6 +310,9 @@ func (r *entry) setState(s State, now time.Time) {
 }
 
 func (r *entry) setPending(c *Change) {
+	if r.State == StateActive {
+		r.Reminded = false
+	}
 	r.Pending, r.change = c, nil
 	if c != nil {
 		r.change = new(counter)
@@ -324,7 +373,7 @@ func (e *Engine) AppUpdated(u Update) error {
 				// A pending change was based on how the app used to be.
 				r.setPending(nil)
 				r.setState(StatePaused, t.now)
-				r.PausedAt, r.Reminded = t.now, false
+				r.PausedAt = t.now
 				r.log(t.now, ByWAF, "paused")
 				paused = append(paused, id)
 			case StateProposed:
@@ -363,10 +412,21 @@ func affects(r *Rule, changed []Endpoint) bool {
 			// New addresses are what this rule would wrongly block.
 			return m.evaluateUnknownPath(&Request{Path: path}) == Violates
 		}
-		sameMethod := m.method == "" || c.Method == "" || c.Method == m.method ||
-			(c.Method == http.MethodHead && m.method == http.MethodGet)
-		return sameMethod && m.scope(path, false) == yes
+		if len(m.path) == 0 {
+			// A rule about the whole app is affected where its field is used.
+			return slices.ContainsFunc(r.Evidence.Endpoints, func(e Endpoint) bool {
+				return sameMethod(e.Method, c.Method) && parsePattern(e.Path).match(path, false) == yes
+			})
+		}
+		return sameMethod(m.method, c.Method) && m.scope(path, false) == yes
 	})
+}
+
+// sameMethod reports whether a change to changed concerns method. An empty
+// method means every method.
+func sameMethod(method, changed string) bool {
+	return method == "" || changed == "" || changed == method ||
+		(changed == http.MethodHead && method == http.MethodGet)
 }
 
 // Sync brings the rules of an app in line with its map and findings, and in
@@ -383,7 +443,7 @@ func (e *Engine) Sync(ctx context.Context, app string) error {
 	if err != nil {
 		return fmt.Errorf("rules: read the map: %w", err)
 	}
-	candidates, err := fromMap(app, snap, cfg.Headroom)
+	candidates, err := fromMap(app, snap, cfg)
 	if err != nil {
 		return fmt.Errorf("rules: %w", err)
 	}
@@ -400,13 +460,21 @@ func (e *Engine) Sync(ctx context.Context, app string) error {
 		for id, c := range candidates {
 			r, err := t.get(app, id)
 			if err != nil {
-				if c.cond != nil {
+				if c.cond != nil && !c.growing {
 					t.put(propose(app, id, c, t.now))
 				}
 				continue
 			}
 			r.reconcile(c, cfg, t.now)
 			t.put(r)
+		}
+		for id, old := range t.rules {
+			// A proposal that the map no longer gives is not worth deciding on.
+			if old.App == app && old.State == StateProposed && old.Kind.learned() && candidates[id] == nil {
+				r := *old
+				r.withdraw(t.now)
+				t.put(&r)
+			}
 		}
 		remind(t, app, cfg)
 		return nil
@@ -432,13 +500,19 @@ func propose(app, id string, c *candidate, now time.Time) *entry {
 
 // reconcile compares the rule with what the map says now.
 func (r *entry) reconcile(c *candidate, cfg AppConfig, now time.Time) {
+	if c.growing && !c.settles(r.Condition) {
+		// Wait for the limits to settle before suggesting anything new.
+		if r.State == StateProposed {
+			r.withdraw(now)
+		}
+		return
+	}
 	r.Evidence = c.evidence
 	switch r.State {
 	case StateProposed:
 		switch {
 		case c.cond == nil:
-			r.setState(StateRetired, now)
-			r.log(now, ByWAF, "withdrawn")
+			r.withdraw(now)
 		case !c.settles(r.Condition):
 			r.setCondition(*c.cond)
 			r.setState(StateProposed, now)
@@ -466,6 +540,11 @@ func (r *entry) reconcile(c *candidate, cfg AppConfig, now time.Time) {
 			r.Pending, r.change = pending, change
 		}
 	}
+}
+
+func (r *entry) withdraw(now time.Time) {
+	r.setState(StateRetired, now)
+	r.log(now, ByWAF, "withdrawn")
 }
 
 // reconcilePending updates the pending change of an enforced rule.
@@ -504,42 +583,70 @@ func relearned(ev Evidence, updated time.Time, cfg AppConfig, now time.Time) boo
 		now.Sub(ev.Since) >= cfg.RelearnPeriod && ev.Sources >= cfg.MinSources
 }
 
+// remind tells once about rules that have been stuck for a long time.
 func remind(t *tx, app string, cfg AppConfig) {
-	var ids []string
-	for id, old := range t.rules {
-		if old.App != app || old.State != StatePaused || old.Reminded || t.now.Sub(old.PausedAt) < cfg.ReminderAfter {
-			continue
+	remindOf := func(kind NotificationKind, message string, stuck func(*Rule) bool) {
+		var ids []string
+		for id, old := range t.rules {
+			if old.App != app || old.Reminded || !stuck(&old.Rule) {
+				continue
+			}
+			r := *old
+			r.Reminded = true
+			t.put(&r)
+			ids = append(ids, id)
 		}
-		r := *old
-		r.Reminded = true
-		t.put(&r)
-		ids = append(ids, id)
+		if len(ids) > 0 {
+			slices.Sort(ids)
+			t.notify(Notification{
+				ID: "n_" + rand.Text(), Time: t.now, App: app, Kind: kind, Rules: ids,
+				Message: fmt.Sprintf(message, len(ids)),
+			})
+		}
 	}
-	if len(ids) > 0 {
-		slices.Sort(ids)
-		t.notify(Notification{
-			ID: "n_" + rand.Text(), Time: t.now, App: app, Kind: NotifyStillPaused, Rules: ids,
-			Message: fmt.Sprintf("%d learned rules are still paused and only log. Approve them to enforce them again, or retire them.", len(ids)),
+	remindOf(NotifyStillPaused, "%d learned rules are still paused and only log. Approve them to enforce them again, or retire them.",
+		func(r *Rule) bool {
+			return r.State == StatePaused && t.now.Sub(r.PausedAt) >= cfg.ReminderAfter
 		})
+	if cfg.Mode != ModeAuto {
+		return
 	}
+	// A few visitors can cause this by sending what the rule should stop, so a
+	// person must get to know.
+	remindOf(NotifyWaiting, "%d rules have enough evidence but do not activate themselves, because they would have blocked some requests, or it could not be determined. Replay them to see which requests, then approve or reject them.",
+		func(r *Rule) bool {
+			trial, ok := awaiting(r)
+			waited := cfg.ShadowQuiet + cfg.ReminderAfter
+			return ok && mature(r, cfg, t.now.Add(-waited)) && t.now.Sub(trial.Since) >= waited
+		})
+}
+
+// awaiting reports whether a rule may activate itself once it has proved
+// itself, and gives the trial it is proving itself in.
+func awaiting(r *Rule) (*Trial, bool) {
+	if !r.Kind.selfActivating() || r.ApprovalOnly {
+		return nil, false
+	}
+	trial := r.Trial
+	if r.State == StateActive && r.Pending != nil && !r.Pending.Loosens {
+		trial = r.Pending.Trial
+	} else if r.State != StateProposed {
+		return nil, false
+	}
+	return trial, trial != nil
+}
+
+// mature reports whether there was enough evidence for the rule at a time.
+func mature(r *Rule, cfg AppConfig, at time.Time) bool {
+	ev := r.Evidence
+	return !ev.Since.IsZero() && !ev.Since.Before(r.UpdatedAt) &&
+		at.Sub(ev.Since) >= cfg.MinObserved && ev.Sources >= cfg.MinSources
 }
 
 // ready reports whether a rule may activate itself, apart from the replay.
 func ready(r *Rule, cfg AppConfig, now time.Time) bool {
-	trial := r.Trial
-	switch {
-	case !r.Kind.selfActivating() || r.ApprovalOnly:
-		return false
-	case r.State == StateProposed:
-	case r.State == StateActive && r.Pending != nil && !r.Pending.Loosens:
-		trial = r.Pending.Trial
-	default:
-		return false
-	}
-	ev := r.Evidence
-	return !ev.Since.IsZero() && !ev.Since.Before(r.UpdatedAt) &&
-		now.Sub(ev.Since) >= cfg.MinObserved && ev.Sources >= cfg.MinSources &&
-		trial != nil && trial.quietSince(now.Add(-cfg.ShadowQuiet), cfg.objectors())
+	trial, ok := awaiting(r)
+	return ok && mature(r, cfg, now) && trial.quietSince(now.Add(-cfg.ShadowQuiet), cfg.objectors())
 }
 
 func (e *Engine) activateReady(ctx context.Context, app string, cfg AppConfig) error {

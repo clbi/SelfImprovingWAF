@@ -648,8 +648,16 @@ func mergeFacts[K comparable](m *map[K]*Evidence, o map[K]*Evidence, need int) {
 }
 
 func (l *Limit) merge(o Limit, need int, add func(*Limit, uint64, float64, int)) {
+	before := *l
 	for _, r := range o.Reached {
 		add(l, r.Source, r.Value, need)
+	}
+	// What was steady on either side still is, if it is where the limit ended up.
+	l.Steady = 0
+	for _, side := range []Limit{before, o} {
+		if side.Confirmed && side.Value == l.Value {
+			l.Steady += side.Steady
+		}
 	}
 }
 

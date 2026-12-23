@@ -33,9 +33,10 @@ func (l *Learner) wait() {
 		time.Sleep(time.Millisecond)
 	}
 	// The last one may have left the queue without being learned yet.
-	time.Sleep(5 * time.Millisecond)
-	l.core.mu.Lock()
-	defer l.core.mu.Unlock()
+	select {
+	case <-l.core.idle:
+	case <-l.core.done:
+	}
 }
 
 type visit struct {
