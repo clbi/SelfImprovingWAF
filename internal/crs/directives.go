@@ -66,15 +66,21 @@ func (c Config) directives() string {
 
 func (e Exclusion) directive(id int) string {
 	var ctl []string
+	removeTargets := func(from string) {
+		for _, p := range e.Params {
+			for _, collection := range []string{"ARGS", "ARGS_GET", "ARGS_POST"} {
+				ctl = append(ctl, fmt.Sprintf("ctl:%s;%s:%s", from, collection, p))
+			}
+		}
+	}
 	for _, rule := range e.Rules {
 		if len(e.Params) == 0 {
 			ctl = append(ctl, fmt.Sprintf("ctl:ruleRemoveById=%d", rule))
 		}
-		for _, p := range e.Params {
-			for _, collection := range []string{"ARGS", "ARGS_GET", "ARGS_POST"} {
-				ctl = append(ctl, fmt.Sprintf("ctl:ruleRemoveTargetById=%d;%s:%s", rule, collection, p))
-			}
-		}
+		removeTargets(fmt.Sprintf("ruleRemoveTargetById=%d", rule))
+	}
+	if len(e.Rules) == 0 {
+		removeTargets("ruleRemoveTargetByTag=OWASP_CRS") // every detection rule has this tag
 	}
 	actions := fmt.Sprintf("id:%d,phase:1,pass,nolog,t:none,%s", id, strings.Join(ctl, ","))
 	path := strings.TrimSuffix(e.Path, "/")
