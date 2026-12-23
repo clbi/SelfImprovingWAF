@@ -230,7 +230,7 @@ func learnedEndpoint(method, path string, fields ...*appmap.Field) *appmap.Endpo
 
 func field(loc appmap.Location, name string, confirmed bool, high float64, kinds ...appmap.Kind) *appmap.Field {
 	f := &appmap.Field{Location: loc, Name: name, Seen: appmap.Evidence{Sources: 5, Confirmed: confirmed}, Kinds: map[appmap.Kind]*appmap.Evidence{},
-		Lowest: appmap.Limit{Value: 1, Confirmed: true}, Highest: appmap.Limit{Value: high, Confirmed: true}, MaxLength: appmap.Limit{Value: 8, Confirmed: true}}
+		Lowest: appmap.Limit{Value: 1, Confirmed: true}, Highest: appmap.Limit{Value: high, Confirmed: true}, MaxLength: appmap.Limit{Value: 8, Confirmed: true, Steady: 9}}
 	for _, k := range kinds {
 		f.Kinds[k] = &appmap.Evidence{Confirmed: true}
 	}

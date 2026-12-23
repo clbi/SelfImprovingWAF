@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/netip"
+	"slices"
 	"time"
 )
 
@@ -103,8 +104,45 @@ type MapField struct {
 	Min, Max *float64
 	// MaxLength is the longest value in characters, for non-numeric fields.
 	MaxLength *int
+	// SteadyFor is how many values have come since Min, Max and MaxLength last
+	// moved, and 0 while they still move often.
+	SteadyFor int
 	FirstSeen time.Time
 	Sources   int
+}
+
+// Widen makes f allow everything that other does. Both describe the same field,
+// seen in different places.
+func (f *MapField) Widen(other MapField) {
+	if len(f.Types) == 0 || len(other.Types) == 0 {
+		f.Types = nil // one of them could be anything
+	} else {
+		f.Types = slices.Clone(f.Types)
+		for _, t := range other.Types {
+			if !slices.Contains(f.Types, t) {
+				f.Types = append(f.Types, t)
+			}
+		}
+	}
+	f.Min = wider(f.Min, other.Min, func(a, b float64) bool { return b < a })
+	f.Max = wider(f.Max, other.Max, func(a, b float64) bool { return b > a })
+	f.MaxLength = wider(f.MaxLength, other.MaxLength, func(a, b int) bool { return b > a })
+	f.SteadyFor = min(f.SteadyFor, other.SteadyFor)
+	if other.FirstSeen.Before(f.FirstSeen) {
+		f.FirstSeen = other.FirstSeen
+	}
+	f.Sources = max(f.Sources, other.Sources)
+}
+
+// wider returns the more allowing of two limits, where nil is no limit.
+func wider[T any](a, b *T, further func(a, b T) bool) *T {
+	if a == nil || b == nil {
+		return nil
+	}
+	if further(*a, *b) {
+		return b
+	}
+	return a
 }
 
 // ExampleSource gives the stored examples of an app.

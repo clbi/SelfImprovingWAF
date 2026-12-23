@@ -51,6 +51,8 @@ docker exec waf /waf api -X POST -d '{"version": 3}' /v1/apps/shop/rules/RULE_ID
 | `POST /v1/apps/{app}/rules/{id}/approve` | `{"version": 3}` | The rule after the change |
 | `POST /v1/apps/{app}/rules/{id}/reject` | `{"version": 3}` | The rule after the change |
 | `POST /v1/apps/{app}/rules/{id}/retire` | `{"version": 3}` | The rule after the change |
+| `POST /v1/apps/{app}/rules/approve` | `{"rules": [{"id": "RULE_ID", "version": 3}]}`, at most 1000 | `{"items": [...]}`, with a `rule` or an `error` for each `id` |
+| `POST /v1/apps/{app}/rules/reject` | The same | The same |
 | `GET /v1/apps/{app}/findings` | | List of findings, newest first |
 | `POST /v1/apps/{app}/scan` | | `202` when the scan has started |
 | `POST /v1/apps/{app}/deployed` | Optional `{"endpoints": ["GET /orders/{id}"]}` | `202` when the signal is received |
@@ -63,6 +65,15 @@ docker exec waf /waf api -X POST -d '{"version": 3}' /v1/apps/shop/rules/RULE_ID
 `version` is the version of the rule you looked at. If the rule has changed since, the answer is `409` with the code `rule_changed`, and nothing happens. Read the rule again before deciding.
 
 A rule in force can have a `pending` change, because the app is used in a new way. Then `approve` and `reject` are about that change, and `loosens` says whether it lets more requests through. `trial` counts what a rule would have blocked while it was not enforced.
+
+To decide on several rules at once, send their IDs and versions together. Each rule succeeds or fails on its own, so check the `error` of each item even when the answer is `200`. For example, to approve every proposed rule on methods after reading them:
+
+```sh
+curl -s 'http://localhost:9180/v1/apps/shop/rules?state=proposed&limit=1000' > proposed.json
+jq -r '.items[] | select(.kind == "method") | .explanation' proposed.json
+jq '{rules: [.items[] | select(.kind == "method") | {id, version}]}' proposed.json |
+  curl -s -H 'Content-Type: application/json' -d @- http://localhost:9180/v1/apps/shop/rules/approve
+```
 
 ### Deploy signal
 

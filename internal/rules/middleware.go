@@ -37,7 +37,7 @@ type index struct {
 }
 
 func (x *index) add(it *item) {
-	if it.kind == KindAccess || it.kind == KindUnknownPath {
+	if it.kind == KindAccess || len(it.matcher.path) == 0 {
 		x.any = append(x.any, it)
 		return
 	}

@@ -219,6 +219,32 @@ func (a adminRules) Retire(_ context.Context, app, id string, version int64) (ad
 	return adminRule(r), adminError(err)
 }
 
+func (a adminRules) ApproveAll(_ context.Context, app string, choices []adminapi.RuleChoice) ([]adminapi.RuleOutcome, error) {
+	return decideAll(app, choices, a.rt.rules.ApproveAll)
+}
+
+func (a adminRules) RejectAll(_ context.Context, app string, choices []adminapi.RuleChoice) ([]adminapi.RuleOutcome, error) {
+	return decideAll(app, choices, a.rt.rules.RejectAll)
+}
+
+func decideAll(app string, choices []adminapi.RuleChoice, decide func(string, []rules.Choice) ([]rules.Outcome, error)) ([]adminapi.RuleOutcome, error) {
+	list := make([]rules.Choice, len(choices))
+	for i, c := range choices {
+		list[i] = rules.Choice{ID: c.ID, Version: int(c.Version)}
+	}
+	outcomes, err := decide(app, list)
+	if err != nil {
+		return nil, adminError(err)
+	}
+	out := make([]adminapi.RuleOutcome, len(outcomes))
+	for i, o := range outcomes {
+		if out[i].Err = adminError(o.Err); o.Err == nil {
+			out[i].Rule = adminRule(o.Rule)
+		}
+	}
+	return out, nil
+}
+
 func (a adminRules) EndpointsChanged(_ context.Context, app string, endpoints []string) error {
 	var changes []rules.AppChange
 	for _, e := range endpoints {

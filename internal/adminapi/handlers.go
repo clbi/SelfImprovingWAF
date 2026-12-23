@@ -34,6 +34,10 @@ func (s *API) routes() http.Handler {
 			"POST": s.forApp(s.decideRule("rule.reject", s.deps.Rules.Reject))},
 		"/v1/apps/{app}/rules/{id}/retire": {
 			"POST": s.forApp(s.decideRule("rule.retire", s.deps.Rules.Retire))},
+		"/v1/apps/{app}/rules/approve": {
+			"POST": s.forApp(s.decideRules("rule.approve", s.deps.Rules.ApproveAll))},
+		"/v1/apps/{app}/rules/reject": {
+			"POST": s.forApp(s.decideRules("rule.reject", s.deps.Rules.RejectAll))},
 		"/v1/apps/{app}/findings": {"GET": s.forApp(s.getFindings)},
 		"/v1/apps/{app}/scan":     {"POST": s.forApp(s.startScan)},
 		"/v1/apps/{app}/deployed": {"POST": s.forApp(s.deployed)},
@@ -300,6 +304,55 @@ func (s *API) decideRule(action string, decide func(context.Context, string, str
 			return err
 		}
 		writeJSON(w, http.StatusOK, rule)
+		return nil
+	}
+}
+
+// decideRules decides on several rules at once. Each one succeeds or fails on its
+// own, since a rule that has changed is no reason to look at the rest again.
+func (s *API) decideRules(action string, decide func(context.Context, string, []RuleChoice) ([]RuleOutcome, error)) appHandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request, app string) error {
+		if _, err := parseQuery(r); err != nil {
+			return err
+		}
+		var body struct {
+			Rules []RuleChoice `json:"rules"`
+		}
+		if err := decodeBody(r, &body); err != nil {
+			return err
+		}
+		if len(body.Rules) == 0 || len(body.Rules) > maxLimit {
+			return errorf(http.StatusBadRequest, "invalid_body", "rules must list between 1 and %d rules", maxLimit)
+		}
+		seen := map[string]bool{}
+		for _, c := range body.Rules {
+			if c.ID == "" || c.Version < 1 || seen[c.ID] {
+				return errorf(http.StatusBadRequest, "invalid_body", "each rule needs its id and the version you looked at, and can only be listed once")
+			}
+			seen[c.ID] = true
+		}
+		outcomes, err := decide(changeContext(r), app, body.Rules)
+		if err != nil {
+			s.audit(r, action, app, "several", err)
+			return err
+		}
+		type item struct {
+			ID    string     `json:"id"`
+			Rule  *Rule      `json:"rule,omitempty"`
+			Error *errorBody `json:"error,omitempty"`
+		}
+		items := make([]item, len(outcomes))
+		for i, o := range outcomes {
+			items[i].ID = body.Rules[i].ID
+			s.audit(r, action, app, items[i].ID, o.Err)
+			if o.Err != nil {
+				e := toAPIError(o.Err).body()
+				items[i].Error = &e
+			} else {
+				items[i].Rule = &outcomes[i].Rule
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": items})
 		return nil
 	}
 }

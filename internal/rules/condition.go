@@ -170,7 +170,7 @@ type matcher struct {
 	method string
 	field  FieldRef
 	cond   Condition
-	path   pattern
+	path   pattern // empty when the rule is about the whole app
 	except []pattern
 	known  []pattern // KindUnknownPath
 	prefix []Value   // KindAccess
@@ -186,7 +186,9 @@ func newMatcher(kind Kind, endpoint Endpoint, field FieldRef, cond Condition) *m
 			m.known = append(m.known, parsePattern(p))
 		}
 	default:
-		m.path = parsePattern(endpoint.Path)
+		if endpoint.Path != "" {
+			m.path = parsePattern(endpoint.Path)
+		}
 		for _, p := range cond.Except {
 			m.except = append(m.except, parsePattern(p))
 		}
@@ -196,6 +198,9 @@ func newMatcher(kind Kind, endpoint Endpoint, field FieldRef, cond Condition) *m
 
 // scope reports whether the rule is about the request's path.
 func (m *matcher) scope(path []Value) tri {
+	if len(m.path) == 0 {
+		return yes
+	}
 	result := m.path.match(path)
 	for _, e := range m.except {
 		if result == no {
