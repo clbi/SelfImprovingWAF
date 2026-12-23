@@ -20,3 +20,11 @@ docker kill --signal HUP waf
 ```
 
 If the new configuration is invalid, the WAF logs the error and keeps the previous one.
+
+See what the WAF is doing through its [admin API](docs/admin-api.md), which is only reachable from inside the container by default:
+
+```sh
+docker exec waf /waf api /v1/status
+```
+
+To change the configuration through the API, mount the folder without `:ro` and make it writable for user 65532.

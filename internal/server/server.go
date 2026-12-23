@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/clbi/SelfImprovingWAF/internal/adminapi"
 	"github.com/clbi/SelfImprovingWAF/internal/config"
 )
 
@@ -24,52 +25,85 @@ const retireTimeout = 5 * time.Minute
 // Server serves the apps of the current configuration.
 type Server struct {
 	logOutput io.Writer
+	version   string
+	started   time.Time
+	file      *adminapi.ConfigFile
 
 	// current is read on every request. A request keeps the runtime it started
 	// with, so a reload never changes a request halfway through.
 	current atomic.Pointer[runtime]
 
-	mu        sync.Mutex // guards the fields below, and serializes Apply
+	mu        sync.Mutex // guards the fields below, and serializes apply
 	listeners map[string]*listener
 	closed    bool
-	services  *services // started by the first Apply
+	services  *services // started by the first apply
 }
+
+// kind says what a listener serves.
+type kind string
+
+const (
+	kindHTTP  kind = "http"
+	kindHTTPS kind = "https"
+	kindAdmin kind = "admin"
+)
 
 type listener struct {
-	http   *http.Server
-	addr   net.Addr
-	secure bool // whether it speaks HTTPS
+	http *http.Server
+	addr net.Addr
+	kind kind
 }
 
-// New returns a server that serves nothing until Apply is called.
-func New(logOutput io.Writer) *Server {
-	return &Server{logOutput: logOutput, listeners: map[string]*listener{}}
+// New returns a server that serves nothing until Reload is called.
+func New(configPath, version string, logOutput io.Writer) *Server {
+	s := &Server{logOutput: logOutput, version: version, started: time.Now(), listeners: map[string]*listener{}}
+	s.file = &adminapi.ConfigFile{
+		Path: configPath,
+		Validate: func(content []byte) error {
+			_, err := config.Parse(content)
+			return err
+		},
+		Apply: func(_ context.Context, content []byte) error {
+			cfg, err := config.Parse(content)
+			if err != nil {
+				return err
+			}
+			return s.apply(cfg)
+		},
+	}
+	return s
 }
 
-// Apply switches to cfg. If it returns an error, the previous configuration is
-// still in use and no traffic was affected.
-func (s *Server) Apply(cfg *config.Config) error {
+// Reload reads the configuration file and switches to it. If it returns an
+// error, the previous configuration is still in use and no traffic was
+// affected.
+func (s *Server) Reload(ctx context.Context) error { return s.file.Reload(ctx) }
+
+// apply switches to cfg, or fails without changing anything.
+func (s *Server) apply(cfg *config.Config) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return errors.New("the server is shut down")
 	}
 
+	if s.services == nil {
+		s.services = newServices(cfg.DataDir, s.liveLogger())
+	} else if s.services.dataDir != cfg.DataDir {
+		return errors.New("data_dir cannot be changed without a restart")
+	}
 	previous := s.current.Load()
 	next, err := build(cfg, newLogger(cfg.Log, s.logOutput), previous)
 	if err != nil {
 		return err
 	}
-	if s.services == nil {
-		s.services = newServices(cfg.DataDir, s.liveLogger())
-	} else if s.services.dataDir != cfg.DataDir {
-		next.retire()
-		return errors.New("data_dir cannot be changed without a restart")
-	}
 
-	wanted := map[string]bool{cfg.Listen.HTTP: false} // address to whether it is HTTPS
+	wanted := map[string]kind{cfg.Listen.HTTP: kindHTTP}
 	if next.tls != nil {
-		wanted[cfg.Listen.HTTPS] = true
+		wanted[cfg.Listen.HTTPS] = kindHTTPS
+	}
+	if cfg.Admin.IsEnabled() {
+		wanted[cfg.Admin.Listen] = kindAdmin
 	}
 	opened := map[string]net.Listener{}
 	abort := func(err error) error {
@@ -79,10 +113,13 @@ func (s *Server) Apply(cfg *config.Config) error {
 		next.retire()
 		return err
 	}
-	for addr, secure := range wanted {
+	if err := s.buildAdmin(cfg, next); err != nil {
+		return abort(err)
+	}
+	for addr, kind := range wanted {
 		if l := s.listeners[addr]; l != nil {
-			if l.secure != secure {
-				return abort(fmt.Errorf("%s cannot switch between HTTP and HTTPS without a restart", addr))
+			if l.kind != kind {
+				return abort(fmt.Errorf("%s cannot change from %s to %s without a restart", addr, l.kind, kind))
 			}
 			continue
 		}
@@ -149,25 +186,30 @@ func (s *Server) Shutdown(ctx context.Context) error {
 }
 
 // handle passes a request on to the current runtime.
-func (s *Server) handle(w http.ResponseWriter, r *http.Request, secure bool) {
+func (s *Server) handle(w http.ResponseWriter, r *http.Request, k kind) {
 	for {
 		// Only fails if a reload retired the runtime since it was loaded.
 		if rt := s.current.Load(); rt.acquire() {
 			defer rt.release()
-			if secure {
+			switch {
+			case k == kindHTTPS:
 				rt.handler.ServeHTTP(w, r)
-			} else {
+			case k == kindHTTP:
 				rt.plain.ServeHTTP(w, r)
+			case rt.admin != nil:
+				rt.admin.ServeHTTP(w, r)
+			default:
+				http.Error(w, "The admin API is turned off.", http.StatusServiceUnavailable)
 			}
 			return
 		}
 	}
 }
 
-func (s *Server) serve(ln net.Listener, secure bool, rt *runtime) *listener {
+func (s *Server) serve(ln net.Listener, k kind, rt *runtime) *listener {
 	srv := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			s.handle(w, r, secure)
+			s.handle(w, r, k)
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
@@ -175,7 +217,7 @@ func (s *Server) serve(ln net.Listener, secure bool, rt *runtime) *listener {
 		ErrorLog:          slog.NewLogLogger(s.liveLogger().Handler(), slog.LevelDebug),
 	}
 	serve := srv.Serve
-	if secure {
+	if k == kindHTTPS {
 		srv.TLSConfig = rt.tls.TLSConfig()
 		// The listener outlives the manager it was started with.
 		srv.TLSConfig.GetCertificate = func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
@@ -191,7 +233,7 @@ func (s *Server) serve(ln net.Listener, secure bool, rt *runtime) *listener {
 			s.Log().Error("listener stopped", "address", ln.Addr().String(), "error", err)
 		}
 	}()
-	return &listener{http: srv, addr: ln.Addr(), secure: secure}
+	return &listener{http: srv, addr: ln.Addr(), kind: k}
 }
 
 func retire(l *listener, log *slog.Logger) {

@@ -1,7 +1,7 @@
 // Command waf is a reverse proxy and web application firewall that learns the
 // applications it protects.
 //
-// Send it SIGHUP to reload the configuration file without downtime.
+// "waf api PATH" calls the admin API of a running WAF. Send SIGHUP to reload the configuration file without downtime.
 package main
 
 import (
@@ -20,11 +20,20 @@ import (
 // version is set at build time with -ldflags "-X main.version=...".
 var version = "dev"
 
+const defaultConfig = "/etc/waf/waf.yaml"
+
 // shutdownTimeout is below the 10 seconds that Docker waits before it kills.
 const shutdownTimeout = 8 * time.Second
 
 func main() {
-	path := flag.String("config", "/etc/waf/waf.yaml", "path of the configuration file")
+	if len(os.Args) > 1 && os.Args[1] == "api" {
+		if err := callAPI(os.Args[2:], os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "waf api:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	path := flag.String("config", defaultConfig, "path of the configuration file")
 	check := flag.Bool("check", false, "check the configuration file and exit")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
@@ -46,12 +55,12 @@ func run(path string, check bool) error {
 	stop, cancelStop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancelStop()
 
-	cfg, err := config.Load(path)
-	if err != nil || check {
+	if check {
+		_, err := config.Load(path)
 		return err
 	}
-	srv := server.New(os.Stdout)
-	if err := srv.Apply(cfg); err != nil {
+	srv := server.New(path, version, os.Stdout)
+	if err := srv.Reload(stop); err != nil {
 		return err
 	}
 
@@ -59,11 +68,7 @@ func run(path string, check bool) error {
 		select {
 		case <-stop.Done():
 		case <-reload:
-			cfg, err := config.Load(path)
-			if err == nil {
-				err = srv.Apply(cfg)
-			}
-			if err != nil {
+			if err := srv.Reload(stop); err != nil {
 				srv.Log().Error("reload failed, keeping the previous configuration", "error", err)
 			}
 		}
